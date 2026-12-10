@@ -259,8 +259,14 @@ fn header<'a>(request: &'a Request, name: &'static str) -> Option<&'a str> {
         .map(|h| h.value.as_str())
 }
 
-fn allowed_host(host: &str, port: u16) -> bool {
-    host == format!("127.0.0.1:{port}") || host == format!("localhost:{port}")
+fn allowed_host(host: &str) -> bool {
+    // An SSH tunnel may give the browser a different port from the listener.
+    let Some((name, port)) = host.split_once(':') else {
+        return matches!(host, "127.0.0.1" | "localhost");
+    };
+    matches!(name, "127.0.0.1" | "localhost")
+        && port.bytes().all(|b| b.is_ascii_digit())
+        && port.parse::<u16>().is_ok_and(|port| port != 0)
 }
 
 fn authorized(provided: Option<&str>, token: &str) -> bool {
@@ -302,13 +308,12 @@ fn error(request: Request, status: u16, message: &str) {
 
 fn handle(
     mut request: Request,
-    port: u16,
     token: &str,
     runtime: &tokio::runtime::Handle,
     lock: &tokio::sync::Mutex<()>,
 ) {
     let host = header(&request, "Host").unwrap_or_default();
-    if !allowed_host(host, port) {
+    if !allowed_host(host) {
         return error(request, 403, "Invalid Host header");
     }
     if let Some(origin) = header(&request, "Origin") {
@@ -413,7 +418,7 @@ pub async fn serve(args: ServeArgs) -> anyhow::Result<()> {
         workers.spawn_blocking(move || {
             while !stopping.load(Ordering::Relaxed) {
                 match server.recv() {
-                    Ok(request) => handle(request, port, &token, &runtime, &lock),
+                    Ok(request) => handle(request, &token, &runtime, &lock),
                     Err(_) => break,
                 }
             }

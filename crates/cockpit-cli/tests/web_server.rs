@@ -103,6 +103,53 @@ impl TestServer {
 }
 
 #[test]
+fn accepts_browser_hosts_with_a_forwarded_port() {
+    let server = TestServer::start();
+    let forwarded_port = if server.port == 2422 { 2423 } else { 2422 };
+    let auth = format!("Bearer {TOKEN}");
+    for host in [
+        format!("127.0.0.1:{forwarded_port}"),
+        format!("localhost:{forwarded_port}"),
+        "127.0.0.1".into(),
+        "localhost".into(),
+    ] {
+        let origin = format!("http://{host}");
+        let host_header = ("Host", host.as_str());
+        let origin_header = ("Origin", origin.as_str());
+        let browser_headers = [host_header, origin_header];
+        let api = "/api/accounts/codex";
+        assert_eq!(server.request("GET", "/", &browser_headers, "").0, 200);
+        assert_eq!(server.request("GET", api, &browser_headers, "").0, 401);
+        let headers = [host_header, origin_header, ("Authorization", &auth)];
+        let (status, _, body) = server.request("GET", api, &headers, "");
+        assert_eq!(status, 200, "{body}");
+        assert_eq!(
+            serde_json::from_str::<Value>(&body).unwrap()["accounts"],
+            json!([])
+        );
+    }
+
+    let host = format!("localhost:{forwarded_port}");
+    let other_origin = format!("http://localhost:{}", server.port);
+    let headers = [("Host", host.as_str()), ("Origin", other_origin.as_str())];
+    assert_eq!(server.request("GET", "/", &headers, "").0, 403);
+
+    for host in [
+        "localhost:",
+        "localhost:0",
+        "localhost:+2422",
+        "localhost:65536",
+        "localhost:2422:1422",
+        "localhost.example:2422",
+        "192.0.2.1:2422",
+    ] {
+        let (status, _, body) = server.request("GET", "/", &[("Host", host)], "");
+        assert_eq!(status, 403, "{host}");
+        assert_eq!(body, r#"{"error":"Invalid Host header"}"#, "{host}");
+    }
+}
+
+#[test]
 fn serves_embedded_assets_and_enforces_http_boundaries() {
     let server = TestServer::start();
     for path in ["/", "/app.js", "/style.css"] {

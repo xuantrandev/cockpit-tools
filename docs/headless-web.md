@@ -112,8 +112,15 @@ ssh -N -L 1422:127.0.0.1:1422 user@linux-server
 ```
 
 Then open `http://127.0.0.1:1422` on your computer and enter the server's access
-token. Keep the same local and remote port; Host validation expects the configured
-server port. Direct public hosting and reverse proxy deployment are not supported.
+token. If port `1422` is already in use on your computer, forward local port
+`2422` to the server's port `1422`:
+
+```sh
+ssh -N -L 2422:127.0.0.1:1422 user@linux-server
+```
+
+Open `http://127.0.0.1:2422` or `http://localhost:2422` for this tunnel. Direct
+public hosting and reverse proxy deployment are not supported.
 
 ## Access and storage
 
