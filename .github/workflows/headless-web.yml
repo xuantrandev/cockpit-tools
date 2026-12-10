@@ -136,6 +136,13 @@ jobs:
           retention-days: 1
           if-no-files-found: error
           overwrite: true
+      - name: Show where to find Debian downloads
+        if: github.event_name == 'pull_request' && matrix.arch == 'amd64'
+        shell: bash
+        run: |
+          builds_url="$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/workflows/headless-web.yml?query=event%3Apush"
+          printf '### Debian packages\n\nOpen a successful push build to download the amd64 and arm64 packages. [Browse push builds](%s).\n' \
+            "$builds_url" >> "$GITHUB_STEP_SUMMARY"
 
   publish:
     name: Publish CI Debian packages
@@ -176,10 +183,11 @@ jobs:
           retention-days: 14
           if-no-files-found: error
           overwrite: true
-      - name: Keep the latest 10 CI package builds
+      - name: Keep the latest 10 CI package builds and summarize the download
         env:
           GH_TOKEN: ${{ github.token }}
           ARTIFACT_ID: ${{ steps.upload.outputs.artifact-id }}
+          ARTIFACT_URL: ${{ steps.upload.outputs.artifact-url }}
         shell: bash
         run: |
           set -euo pipefail
@@ -219,3 +227,12 @@ jobs:
               exit 1
             fi
           done <<< "$stale_ids"
+
+          {
+            printf '### Debian packages\n\n'
+            if grep -Fxq "$ARTIFACT_ID" <<< "$stale_ids"; then
+              printf 'This build is outside the latest 10 retained downloads.\n'
+            else
+              printf '[Download Debian packages](%s) (ZIP with amd64, arm64, and SHA-256 checksums).\n' "$ARTIFACT_URL"
+            fi
+          } >> "$GITHUB_STEP_SUMMARY"
