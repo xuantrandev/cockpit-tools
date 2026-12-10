@@ -119,16 +119,30 @@ token. If port `1422` is already in use on your computer, forward local port
 ssh -N -L 2422:127.0.0.1:1422 user@linux-server
 ```
 
-Open `http://127.0.0.1:2422` or `http://localhost:2422` for this tunnel. Direct
-public hosting and reverse proxy deployment are not supported.
+Open `http://127.0.0.1:2422` or `http://localhost:2422` for this tunnel.
+
+### Through code-server
+
+Run `cockpit-cli serve` on the same machine as code-server, then open
+`https://your-code-server-domain/proxy/1422/` and enter Cockpit's access token.
+Keep the trailing slash so relative asset and API URLs resolve under the proxy
+path. No hostname flag or environment variable is required. The standard
+code-server proxy strips `/proxy/1422/` before forwarding and must preserve the
+browser's Host header for Origin checks. HTTPS can terminate at the proxy;
+Cockpit continues to listen on `127.0.0.1` over HTTP. API requests include
+same-origin cookies for code-server's session authentication, in addition to
+Cockpit's access token.
 
 ## Access and storage
 
 - Every account API request requires the access token in an Authorization header.
   The UI keeps the token in tab memory and clears it on disconnect. Reloading
   requires connecting again.
-- The server checks Host and Origin, does not enable CORS, and serves only three
-  embedded assets. It does not expose filesystem browsing or arbitrary commands.
+- The server accepts any syntactically valid hostname. When Origin is present,
+  it must use HTTP or HTTPS and match Host's hostname and effective port.
+  Forwarded headers do not override these checks. It does not enable CORS and
+  serves only three embedded assets. It does not expose filesystem browsing or
+  arbitrary commands.
 - Account list responses include explicitly selected summary fields, never stored
   credentials. Imports intentionally send credentials to the server and use the
   existing shared core storage. Requests are limited to 1 MiB.
@@ -152,6 +166,12 @@ For browser interaction checks, install Node.js 22+ and a Chromium-based browser
 
 ```sh
 HEADLESS_WEB_BROWSER=/path/to/chromium npm run test:web
+```
+
+To run the same checks through a local code-server-style path proxy:
+
+```sh
+HEADLESS_WEB_PROXY=1 HEADLESS_WEB_BROWSER=/path/to/chromium npm run test:web
 ```
 
 This covers login, imports (including file upload), switching, search, platform

@@ -112,6 +112,9 @@ fn accepts_browser_hosts_with_a_forwarded_port() {
         format!("localhost:{forwarded_port}"),
         "127.0.0.1".into(),
         "localhost".into(),
+        "localhost.example:2422".into(),
+        "192.0.2.1:2422".into(),
+        "[::1]:2422".into(),
     ] {
         let origin = format!("http://{host}");
         let host_header = ("Host", host.as_str());
@@ -140,13 +143,90 @@ fn accepts_browser_hosts_with_a_forwarded_port() {
         "localhost:+2422",
         "localhost:65536",
         "localhost:2422:1422",
-        "localhost.example:2422",
-        "192.0.2.1:2422",
+        "",
+        "user@dev.example",
+        "dev.example/path",
+        "dev.example?query",
+        "dev.example#fragment",
+        "dev.example\\path",
+        "dev..example",
+        "-dev.example",
+        "dev-.example",
+        "[invalid]:2422",
+        "::1",
     ] {
         let (status, _, body) = server.request("GET", "/", &[("Host", host)], "");
         assert_eq!(status, 403, "{host}");
         assert_eq!(body, r#"{"error":"Invalid Host header"}"#, "{host}");
     }
+}
+
+#[test]
+fn accepts_proxy_hosts_and_matching_http_or_https_origins() {
+    let server = TestServer::start();
+    let auth = format!("Bearer {TOKEN}");
+    for (host, origin) in [
+        ("dev-gg.xuantran.uk", "https://dev-gg.xuantran.uk"),
+        ("dev-gg.xuantran.uk:443", "https://dev-gg.xuantran.uk"),
+        ("dev-gg.xuantran.uk", "https://dev-gg.xuantran.uk:443"),
+        ("dev.example:80", "http://dev.example"),
+        ("DEV.example", "https://dev.EXAMPLE"),
+        ("dev.example:8443", "https://dev.example:8443"),
+    ] {
+        let headers = [("Host", host), ("Origin", origin)];
+        assert_eq!(server.request("GET", "/", &headers, "").0, 200);
+        let api = "/api/accounts/codex";
+        assert_eq!(server.request("GET", api, &headers, "").0, 401);
+        let headers = [("Host", host), ("Origin", origin), ("Authorization", &auth)];
+        assert_eq!(server.request("GET", api, &headers, "").0, 200);
+    }
+    assert_eq!(
+        server.request("GET", "/", &[("Host", "any.example")], "").0,
+        200
+    );
+    assert_eq!(
+        server
+            .request(
+                "GET",
+                "/api/accounts/codex",
+                &[
+                    ("Host", "any.example"),
+                    ("Authorization", "Bearer incorrect")
+                ],
+                ""
+            )
+            .0,
+        401
+    );
+    for origin in [
+        "https://attacker.example",
+        "https://dev.example.attacker.example",
+        "https://dev.example:8443",
+        "https://dev.example:80",
+        "https://dev.example/",
+        "https://dev.example?query",
+        "https://user@dev.example",
+        "null",
+        "ftp://dev.example",
+    ] {
+        let headers = [
+            ("Host", "dev.example"),
+            ("Origin", origin),
+            ("Authorization", &auth),
+        ];
+        assert_eq!(
+            server.request("GET", "/api/accounts/codex", &headers, "").0,
+            403,
+            "{origin}"
+        );
+    }
+    let headers = [
+        ("Host", "dev.example"),
+        ("Origin", "https://attacker.example"),
+        ("X-Forwarded-Host", "attacker.example"),
+        ("X-Forwarded-Proto", "https"),
+    ];
+    assert_eq!(server.request("GET", "/", &headers, "").0, 403);
 }
 
 #[test]
@@ -170,12 +250,6 @@ fn serves_embedded_assets_and_enforces_http_boundaries() {
             )
             .0,
         401
-    );
-    assert_eq!(
-        server
-            .request("GET", "/", &[("Host", "attacker.example")], "")
-            .0,
-        403
     );
     assert_eq!(
         server

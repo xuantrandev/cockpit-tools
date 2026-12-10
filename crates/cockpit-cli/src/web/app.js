@@ -32,12 +32,13 @@ function disconnect() {
 }
 
 async function api(path, body) {
-  const response = await fetch(`/api/accounts/${state.platform}${path}`, {
+  const response = await fetch(`./api/accounts/${state.platform}${path}`, {
     method: body === undefined ? 'GET' : 'POST',
     headers: { Authorization: `Bearer ${state.token}`, ...(body === undefined ? {} : { 'Content-Type': 'application/json' }) },
     body,
     cache: 'no-store',
-    credentials: 'omit',
+    // Authenticated reverse proxies such as code-server require their session cookie.
+    credentials: 'same-origin',
     signal: AbortSignal.timeout(180_000),
   });
   const data = await response.json();

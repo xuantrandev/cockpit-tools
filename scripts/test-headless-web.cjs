@@ -4,6 +4,7 @@ const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
+const http = require('node:http');
 const { spawn } = require('node:child_process');
 const { once } = require('node:events');
 const { createInterface } = require('node:readline');
@@ -18,7 +19,7 @@ const browserPath = process.env.HEADLESS_WEB_BROWSER || (process.platform === 'd
     : 'chromium');
 const cliPath = process.env.COCKPIT_CLI_BINARY || path.join(root, 'target', 'debug', process.platform === 'win32' ? 'cockpit-cli.exe' : 'cockpit-cli');
 const pause = ms => new Promise(resolve => setTimeout(resolve, ms));
-let server, browser, socket;
+let server, browser, socket, proxy;
 
 async function waitFor(read, label) {
   for (let i = 0; i < 100; i++) {
@@ -41,6 +42,42 @@ async function main() {
     if (line.startsWith('Cockpit browser UI: ')) address = line.slice('Cockpit browser UI: '.length);
   });
   await waitFor(() => { if (launchError) throw launchError; return address; }, 'server address');
+  const proxyRequests = [];
+  if (process.env.HEADLESS_WEB_PROXY === '1') {
+    const upstreamAddress = new URL(address);
+    const prefix = '/proxy/1422/';
+    proxy = http.createServer((request, response) => {
+      proxyRequests.push({ method: request.method, url: request.url, cookie: request.headers.cookie });
+      if (!request.url.startsWith(prefix)) {
+        response.writeHead(404).end();
+        return;
+      }
+      // Model code-server's authenticated proxy, including its cookie requirement.
+      if (request.url !== prefix && request.headers.cookie !== 'proxy-session=browser-test') {
+        response.writeHead(401).end('Proxy session required');
+        return;
+      }
+      const upstream = http.request({
+        hostname: upstreamAddress.hostname,
+        port: upstreamAddress.port,
+        method: request.method,
+        path: '/' + request.url.slice(prefix.length),
+        headers: request.headers,
+      }, result => {
+        const headers = { ...result.headers };
+        if (request.url === prefix) {
+          headers['set-cookie'] = 'proxy-session=browser-test; Path=/proxy/1422/; HttpOnly; SameSite=Strict';
+        }
+        response.writeHead(result.statusCode, headers);
+        result.pipe(response);
+      });
+      upstream.on('error', error => { response.writeHead(502).end(error.message); });
+      request.pipe(upstream);
+    });
+    proxy.listen(0, '127.0.0.1');
+    await once(proxy, 'listening');
+    address = `http://127.0.0.1:${proxy.address().port}${prefix}`;
+  }
   const browserProfile = path.join(scratch, 'browser');
   browser = spawn(browserPath, ['--headless=new', '--disable-gpu', '--no-first-run', '--no-default-browser-check', '--remote-debugging-address=127.0.0.1', '--remote-debugging-port=0', `--user-data-dir=${browserProfile}`, 'about:blank'], { stdio: 'ignore' });
   browser.on('error', error => { launchError = error; });
@@ -151,10 +188,12 @@ async function main() {
   const { root: documentRoot } = await send('DOM.getDocument');
   const { nodeId } = await send('DOM.querySelector', { nodeId: documentRoot.nodeId, selector: '#import-file' });
   await send('DOM.setFileInputFiles', { nodeId, files: [fixture] });
+  await waitFor(() => evaluate('document.querySelector("#status").textContent === "File ready to import."'), 'file contents');
   await ready();
   await evaluate('document.querySelector("#import-form").requestSubmit()');
   await ready();
-  assert.equal(await evaluate('document.querySelector(".account h3").textContent'), 'browser@example.test');
+  assert.equal(await evaluate('document.querySelector(".account h3")?.textContent'), 'browser@example.test',
+    await evaluate('document.querySelector("#status").textContent'));
   await click('[data-platform="copilot"]');
   await ready();
   assert.match(await evaluate('document.querySelector("#accounts").textContent'), /No GitHub Copilot accounts/);
@@ -171,6 +210,17 @@ async function main() {
   assert.equal(await evaluate('document.querySelector("#codex-command").value'), '');
   assert.equal(await evaluate('document.querySelector("#import-json").value'), '');
   assert.deepEqual(errors, []);
+  if (proxy) {
+    for (const asset of ['app.js', 'style.css']) {
+      assert.ok(proxyRequests.some(request => request.url === `/proxy/1422/${asset}`), asset);
+    }
+    assert.ok(proxyRequests.some(request => request.method === 'GET' && request.url === '/proxy/1422/api/accounts/codex'));
+    assert.ok(proxyRequests.some(request => request.method === 'POST' && request.url === '/proxy/1422/api/accounts/codex/import'));
+    assert.ok(proxyRequests.filter(request => request.url.startsWith('/proxy/1422/api/'))
+      .every(request => request.cookie === 'proxy-session=browser-test'));
+    assert.ok(proxyRequests.every(request => request.url.startsWith('/proxy/1422/') || request.url === '/favicon.ico'));
+    console.log('Proxy checks passed: relative assets and authenticated GET/POST requests under /proxy/1422/.');
+  }
   console.log('Browser checks passed: authentication, imports, file upload, switching, search, platform tabs, mobile layout, disconnect.');
 }
 
@@ -178,6 +228,10 @@ main().catch(error => { console.error(error); process.exitCode = 1; }).finally(a
   socket?.close();
   browser?.kill();
   server?.kill();
+  if (proxy) {
+    proxy.closeAllConnections();
+    await new Promise(resolve => proxy.close(resolve));
+  }
   await pause(500);
   fs.rmSync(scratch, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 });
 });

@@ -22,7 +22,7 @@ const STYLE: &str = include_str!("web/style.css");
 
 #[derive(clap::Args)]
 pub struct ServeArgs {
-    /// Local HTTP port. Access remotely through an SSH tunnel.
+    /// Local HTTP port. Access remotely through an SSH tunnel or code-server proxy.
     #[arg(long, default_value_t = 1422)]
     port: u16,
 }
@@ -259,14 +259,62 @@ fn header<'a>(request: &'a Request, name: &'static str) -> Option<&'a str> {
         .map(|h| h.value.as_str())
 }
 
-fn allowed_host(host: &str) -> bool {
-    // An SSH tunnel may give the browser a different port from the listener.
-    let Some((name, port)) = host.split_once(':') else {
-        return matches!(host, "127.0.0.1" | "localhost");
+// Validate an authority without accepting URL paths, credentials, or forwarded headers.
+fn host_parts(host: &str) -> Option<(&str, Option<u16>)> {
+    let (name, suffix) = if let Some(rest) = host.strip_prefix('[') {
+        let (address, suffix) = rest.split_once(']')?;
+        address.parse::<std::net::Ipv6Addr>().ok()?;
+        (&host[..address.len() + 2], suffix)
+    } else {
+        let (name, suffix) = host.find(':').map_or((host, ""), |at| host.split_at(at));
+        let dns = name.strip_suffix('.').unwrap_or(name);
+        if dns.is_empty()
+            || dns.len() > 253
+            || !dns.split('.').all(|label| {
+                !label.is_empty()
+                    && label.len() <= 63
+                    && !label.starts_with('-')
+                    && !label.ends_with('-')
+                    && label
+                        .bytes()
+                        .all(|b| b.is_ascii_alphanumeric() || b == b'-')
+            })
+        {
+            return None;
+        }
+        (name, suffix)
     };
-    matches!(name, "127.0.0.1" | "localhost")
-        && port.bytes().all(|b| b.is_ascii_digit())
-        && port.parse::<u16>().is_ok_and(|port| port != 0)
+    let port = if suffix.is_empty() {
+        None
+    } else {
+        let digits = suffix.strip_prefix(':')?;
+        if digits.is_empty() || !digits.bytes().all(|b| b.is_ascii_digit()) {
+            return None;
+        }
+        let port = digits.parse::<u16>().ok()?;
+        if port == 0 {
+            return None;
+        }
+        Some(port)
+    };
+    Some((name, port))
+}
+
+fn allowed_origin(origin: &str, host: &str) -> bool {
+    let (authority, default_port) = if let Some(authority) = origin.strip_prefix("https://") {
+        (authority, 443)
+    } else if let Some(authority) = origin.strip_prefix("http://") {
+        (authority, 80)
+    } else {
+        return false;
+    };
+    match (host_parts(authority), host_parts(host)) {
+        (Some((origin_name, origin_port)), Some((host_name, host_port))) => {
+            origin_name.eq_ignore_ascii_case(host_name)
+                && origin_port.unwrap_or(default_port) == host_port.unwrap_or(default_port)
+        }
+        _ => false,
+    }
 }
 
 fn authorized(provided: Option<&str>, token: &str) -> bool {
@@ -313,11 +361,11 @@ fn handle(
     lock: &tokio::sync::Mutex<()>,
 ) {
     let host = header(&request, "Host").unwrap_or_default();
-    if !allowed_host(host) {
+    if host_parts(host).is_none() {
         return error(request, 403, "Invalid Host header");
     }
     if let Some(origin) = header(&request, "Origin") {
-        if origin != format!("http://{host}") {
+        if !allowed_origin(origin, host) {
             return error(request, 403, "Cross-origin requests are not allowed");
         }
     }
