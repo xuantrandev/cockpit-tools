@@ -31,7 +31,7 @@ function disconnect() {
   $('#token').focus();
 }
 
-async function api(path, body) {
+async function api(path, body, timeoutMs = 180_000) {
   const response = await fetch(`./api/accounts/${state.platform}${path}`, {
     method: body === undefined ? 'GET' : 'POST',
     headers: { Authorization: `Bearer ${state.token}`, ...(body === undefined ? {} : { 'Content-Type': 'application/json' }) },
@@ -39,7 +39,7 @@ async function api(path, body) {
     cache: 'no-store',
     // Authenticated reverse proxies such as code-server require their session cookie.
     credentials: 'same-origin',
-    signal: AbortSignal.timeout(180_000),
+    signal: AbortSignal.timeout(timeoutMs),
   });
   const data = await response.json();
   if (response.status === 401) disconnect();
@@ -65,6 +65,7 @@ async function run(operation) {
 }
 
 function render() {
+  $('#restart-codex').hidden = state.platform !== 'codex';
   const query = $('#search').value.trim().toLowerCase();
   const visible = state.accounts.filter((a) => `${a.email} ${a.id} ${a.tags.join(' ')}`.toLowerCase().includes(query));
   $('#count').textContent = String(state.accounts.length);
@@ -178,6 +179,22 @@ $('#copy-command').addEventListener('click', async () => {
 });
 $('#search').addEventListener('input', render);
 $('#reload').addEventListener('click', () => void run(async () => { await load(); status('Account list updated.'); }));
+$('#restart-codex').addEventListener('click', () => {
+  if (state.busy || state.platform !== 'codex') return;
+  if (!window.confirm('Restart the Codex background server for the default profile? Connected Codex sessions may need to reconnect.')) return;
+  void run(async () => {
+    status('Restarting Codex…');
+    try {
+      await api('/restart-daemon', '{}', 480_000);
+    } catch (error) {
+      if (error instanceof TypeError || error instanceof SyntaxError || error.name === 'TimeoutError') {
+        throw new Error('Cockpit could not confirm the restart. Check the Codex daemon on the server before retrying.');
+      }
+      throw error;
+    }
+    status('Codex restarted. Reconnect any affected sessions.');
+  });
+});
 for (const button of document.querySelectorAll('[data-platform]')) {
   button.addEventListener('click', () => void run(async () => {
     state.platform = button.dataset.platform;

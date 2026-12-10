@@ -22,19 +22,24 @@ impl Drop for TestServer {
 
 impl TestServer {
     fn start() -> Self {
+        Self::start_with(|_, _| {})
+    }
+
+    fn start_with(configure: impl FnOnce(&mut Command, &std::path::Path)) -> Self {
         let profile = tempfile::Builder::new()
             .prefix("cockpit user's ")
             .tempdir()
             .unwrap();
-        let mut child = Command::new(env!("CARGO_BIN_EXE_cockpit-cli"))
+        let mut command = Command::new(env!("CARGO_BIN_EXE_cockpit-cli"));
+        command
             .args(["serve", "--port", "0"])
             .env("COCKPIT_WEB_TOKEN", TOKEN)
             .env("COCKPIT_TOOLS_DATA_DIR", profile.path())
             .env("CODEX_HOME", profile.path().join(CODEX_PROFILE))
             .stdout(Stdio::null())
-            .stderr(Stdio::piped())
-            .spawn()
-            .unwrap();
+            .stderr(Stdio::piped());
+        configure(&mut command, profile.path());
+        let mut child = command.spawn().unwrap();
         let mut stderr = BufReader::new(child.stderr.take().unwrap());
         let mut address = String::new();
         stderr.read_line(&mut address).unwrap();
@@ -100,6 +105,111 @@ impl TestServer {
         );
         (status, serde_json::from_str(&body).unwrap())
     }
+}
+
+#[cfg(unix)]
+#[test]
+fn restarts_only_the_default_codex_profile_on_an_explicit_authorized_request() {
+    use std::fs;
+    use std::os::unix::fs::PermissionsExt;
+
+    let server = TestServer::start_with(|command, root| {
+        let bin = root.join("bin");
+        fs::create_dir(&bin).unwrap();
+        let codex = bin.join("codex");
+        fs::write(
+            &codex,
+            r#"#!/bin/sh
+printf '%s\n' "$CODEX_HOME" "$@" "${COCKPIT_WEB_TOKEN-unset}" >> "$CODEX_HOME/restart.log"
+if [ -f "$CODEX_HOME/fail-restart" ]; then
+    printf '%s\n' 'private CLI diagnostics' >&2
+    exit 1
+fi
+printf '%s\n' '{"status":"restarted","pid":42}'
+"#,
+        )
+        .unwrap();
+        fs::set_permissions(&codex, fs::Permissions::from_mode(0o755)).unwrap();
+        command.env("PATH", bin).env("HOME", root);
+    });
+    let root = server._profile.path();
+    let home = root.join(CODEX_PROFILE);
+    let log = home.join("restart.log");
+    let endpoint = "/api/accounts/codex/restart-daemon";
+    let auth = format!("Bearer {TOKEN}");
+    assert_eq!(
+        server
+            .request(
+                "POST",
+                endpoint,
+                &[("Content-Type", "application/json")],
+                "{}"
+            )
+            .0,
+        401
+    );
+    assert_eq!(
+        server
+            .request(
+                "POST",
+                endpoint,
+                &[
+                    ("Authorization", &auth),
+                    ("Content-Type", "application/json"),
+                    ("Origin", "https://unrelated.example"),
+                ],
+                "{}",
+            )
+            .0,
+        403
+    );
+    assert_eq!(server.api("GET", endpoint, "").0, 405);
+    assert_eq!(
+        server
+            .api("POST", "/api/accounts/cursor/restart-daemon", "{}")
+            .0,
+        405
+    );
+    let (status, _) = server.api(
+        "POST",
+        "/api/accounts/codex/import",
+        r#"{"auth_mode":"apikey","OPENAI_API_KEY":"sk-restart-test-only"}"#,
+    );
+    assert_eq!(status, 200);
+    let (_, list) = server.api("GET", "/api/accounts/codex", "");
+    let id = list["accounts"][0]["id"].as_str().unwrap();
+    assert_eq!(
+        server
+            .api("POST", &format!("/api/accounts/codex/{id}/switch"), "{}")
+            .0,
+        200
+    );
+    assert!(!log.exists());
+
+    let expected = format!("{}\napp-server\ndaemon\nrestart\nunset\n", home.display());
+    assert_eq!(
+        server.api("POST", endpoint, "{}"),
+        (200, json!({"ok": true}))
+    );
+    assert_eq!(fs::read_to_string(&log).unwrap(), expected);
+
+    let fallback = root.join(".local/bin");
+    fs::create_dir_all(&fallback).unwrap();
+    fs::rename(root.join("bin/codex"), fallback.join("codex")).unwrap();
+    fs::write(home.join("fail-restart"), "").unwrap();
+    let (status, body) = server.api("POST", endpoint, "{}");
+    assert_eq!(status, 502);
+    assert!(body["error"].as_str().unwrap().contains("restart failed"));
+    assert!(!body.to_string().contains("private CLI diagnostics"));
+    assert_eq!(fs::read_to_string(&log).unwrap(), expected.repeat(2));
+
+    fs::remove_file(fallback.join("codex")).unwrap();
+    let (status, body) = server.api("POST", endpoint, "{}");
+    assert_eq!(status, 503);
+    assert!(body["error"]
+        .as_str()
+        .unwrap()
+        .contains("Codex CLI was not found"));
 }
 
 #[test]

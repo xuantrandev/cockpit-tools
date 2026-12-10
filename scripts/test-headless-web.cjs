@@ -32,8 +32,24 @@ async function waitFor(read, label) {
 
 async function main() {
   let launchError;
+  const codexHome = path.join(scratch, 'codex');
+  const restartLog = path.join(codexHome, 'restart.log');
+  const fixtureBin = path.join(scratch, 'bin');
+  if (process.platform !== 'win32') {
+    fs.mkdirSync(fixtureBin);
+    fs.writeFileSync(path.join(fixtureBin, 'codex'), `#!/bin/sh
+printf '%s\\n' "$@" >> "$CODEX_HOME/restart.log"
+printf '%s\\n' '{"status":"restarted","pid":42}'
+`, { mode: 0o755 });
+  }
   server = spawn(cliPath, ['serve', '--port', '0'], {
-    env: { ...process.env, COCKPIT_WEB_TOKEN: token, COCKPIT_TOOLS_DATA_DIR: path.join(scratch, 'accounts'), CODEX_HOME: path.join(scratch, 'codex') },
+    env: {
+      ...process.env,
+      PATH: [fixtureBin, process.env.PATH].filter(Boolean).join(path.delimiter),
+      COCKPIT_WEB_TOKEN: token,
+      COCKPIT_TOOLS_DATA_DIR: path.join(scratch, 'accounts'),
+      CODEX_HOME: codexHome,
+    },
     stdio: ['ignore', 'ignore', 'pipe'],
   });
   server.on('error', error => { launchError = error; });
@@ -134,6 +150,7 @@ async function main() {
   await evaluate('document.querySelector("#connect-form").requestSubmit()');
   await ready();
   assert.equal(await evaluate('document.querySelector("#workspace").hidden'), false);
+  assert.equal(await evaluate('document.querySelector("#restart-codex").hidden'), false);
 
   await importCodexKey('sk-browser-test-fake-key');
   assert.equal(await evaluate('document.querySelectorAll(".account").length'), 1);
@@ -173,6 +190,18 @@ async function main() {
   assert.notEqual(await activeAccount(), firstAccount);
   assert.equal(await evaluate('document.querySelectorAll(".active-account:not([hidden])").length'), 1);
   assert.equal(JSON.parse(fs.readFileSync(path.join(scratch, 'codex', 'auth.json'), 'utf8')).OPENAI_API_KEY, 'sk-browser-second-fake-key');
+  assert.equal(fs.existsSync(restartLog), false);
+  if (process.platform !== 'win32') {
+    acceptConfirmation = false;
+    await click('#restart-codex');
+    await ready();
+    assert.equal(fs.existsSync(restartLog), false);
+    acceptConfirmation = true;
+    await click('#restart-codex');
+    await ready();
+    assert.match(await evaluate('document.querySelector("#status").textContent'), /Codex restarted/);
+    assert.equal(fs.readFileSync(restartLog, 'utf8'), 'app-server\ndaemon\nrestart\n');
+  }
   await fill('#search', 'no-match');
   await evaluate('document.querySelector("#search").dispatchEvent(new Event("input"))');
   assert.equal(await evaluate('document.querySelectorAll(".account").length'), 0);
@@ -182,6 +211,7 @@ async function main() {
 
   await click('[data-platform="cursor"]');
   await ready();
+  assert.equal(await evaluate('document.querySelector("#restart-codex").hidden'), true);
   assert.equal(await evaluate('document.querySelector("#codex-launch").hidden'), true);
   const fixture = path.join(scratch, 'cursor.json');
   fs.writeFileSync(fixture, JSON.stringify({ email: 'browser@example.test', access_token: 'cursor-browser-test-secret' }));
@@ -196,9 +226,11 @@ async function main() {
     await evaluate('document.querySelector("#status").textContent'));
   await click('[data-platform="copilot"]');
   await ready();
+  assert.equal(await evaluate('document.querySelector("#restart-codex").hidden'), true);
   assert.match(await evaluate('document.querySelector("#accounts").textContent'), /No GitHub Copilot accounts/);
   await click('[data-platform="codex"]');
   await ready();
+  assert.equal(await evaluate('document.querySelector("#restart-codex").hidden'), false);
   await send('Emulation.setDeviceMetricsOverride', { width: 390, height: 844, deviceScaleFactor: 1, mobile: true });
   assert.equal(await evaluate('document.documentElement.scrollWidth <= window.innerWidth'), true);
   if (process.env.HEADLESS_WEB_SCREENSHOT) {

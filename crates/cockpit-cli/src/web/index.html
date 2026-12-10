@@ -26,7 +26,13 @@
         <p class="hint">The token stays in this tab's memory. Reconnect after reloading the page.</p>
       </section>
       <section id="workspace" hidden aria-labelledby="workspace-title">
-        <div class="heading"><div><span class="eyebrow">SERVER WORKSPACE</span><h1 id="workspace-title">Your accounts.</h1><p>One place to manage your developer tools.</p></div><button id="reload">Reload list</button></div>
+        <div class="heading">
+          <div><span class="eyebrow">SERVER WORKSPACE</span><h1 id="workspace-title">Your accounts.</h1><p>One place to manage your developer tools.</p></div>
+          <div class="heading-actions">
+            <button id="reload">Reload list</button>
+            <button id="restart-codex" type="button">Restart Codex</button>
+          </div>
+        </div>
         <nav id="platforms" aria-label="Account platform">
           <button data-platform="codex" aria-pressed="true">Codex</button>
           <button data-platform="cursor" aria-pressed="false">Cursor</button>

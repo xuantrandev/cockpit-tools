@@ -6,8 +6,9 @@ use cockpit_core::modules::{
 };
 use serde::Serialize;
 use serde_json::{json, Value};
-use std::io::Read;
+use std::io::{ErrorKind, Read};
 use std::path::Path;
+use std::process::Stdio;
 use std::sync::{
     atomic::{AtomicBool, Ordering},
     Arc,
@@ -81,6 +82,61 @@ async fn prepare_codex_launch_command(account_id: &str) -> Result<String, String
     Ok(format!(
         r#"env NO_PROXY={bypass} no_proxy={bypass} CODEX_HOME='{home}' codex -c 'cli_auth_credentials_store="file"'"#
     ))
+}
+
+async fn restart_codex_daemon() -> Result<(), (u16, String)> {
+    let home = codex_account::get_codex_home();
+    let restart_command = |executable: &Path| {
+        let mut command = tokio::process::Command::new(executable);
+        command
+            .args(["app-server", "daemon", "restart"])
+            .env("CODEX_HOME", &home)
+            .env_remove("COCKPIT_WEB_TOKEN")
+            .stdin(Stdio::null())
+            .stderr(Stdio::null());
+        command
+    };
+    // Codex manages its own graceful shutdown and startup deadlines.
+    let output = restart_command(Path::new("codex")).output().await;
+    #[cfg(unix)]
+    let output = if output
+        .as_ref()
+        .is_err_and(|error| error.kind() == ErrorKind::NotFound)
+    {
+        if let Some(user_home) = std::env::var_os("HOME").filter(|home| !home.is_empty()) {
+            let executable = Path::new(&user_home).join(".local/bin/codex");
+            restart_command(&executable).output().await
+        } else {
+            output
+        }
+    } else {
+        output
+    };
+    let output = output.map_err(|error| {
+        if error.kind() == ErrorKind::NotFound {
+            (503, "Codex CLI was not found on the server. Install it or add it to Cockpit's PATH.".into())
+        } else {
+            (500, "Could not run the Codex CLI on the server. Check that it is executable by the Cockpit user.".into())
+        }
+    })?;
+    if !output.status.success() {
+        return Err((502, format!(
+            "The Codex daemon restart failed ({}). Run `codex app-server daemon restart` on the server with the same CODEX_HOME to see the CLI error.",
+            output.status
+        )));
+    }
+
+    #[derive(serde::Deserialize)]
+    struct RestartResult {
+        status: String,
+        pid: u32,
+    }
+    if !serde_json::from_slice::<RestartResult>(&output.stdout)
+        .is_ok_and(|result| result.status == "restarted" && result.pid != 0)
+    {
+        return Err((502, "Codex did not confirm the daemon restart. Check the daemon status on the server before retrying.".into()));
+    }
+    Ok(())
 }
 
 fn accounts(platform: Platform) -> Result<Value, String> {
@@ -206,6 +262,10 @@ async fn dispatch(method: &Method, path: &str, body: &str) -> Result<Value, (u16
     }
     match (method, parts.len(), parts.get(4).copied()) {
         (&Method::Get, 4, _) => accounts(platform).map_err(|e| (500, e)),
+        (&Method::Post, 5, Some("restart-daemon")) if matches!(platform, Platform::Codex) => {
+            restart_codex_daemon().await?;
+            Ok(json!({ "ok": true }))
+        }
         (&Method::Post, 5, Some("import")) => {
             let count = match platform {
                 Platform::Codex => codex_account::import_from_json(body).await.map(|a| a.len()),
