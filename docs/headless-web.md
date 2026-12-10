@@ -42,24 +42,25 @@ contains the workflow, enter a version such as `1.5.11`, and click **Run
 workflow**. Both architectures must pass verification before the workflow
 publishes `web-v1.5.11` for the selected commit.
 
-## Build from source or download CI artifacts
+## Download CI packages or build from source
 
-The **Headless browser UI** GitHub Actions workflow builds native release binaries
-for both Linux architectures on pushes to this branch, relevant pull requests, and
-manual runs:
+The **Headless browser UI** GitHub Actions workflow builds and tests Debian
+packages on Ubuntu 22.04 for amd64 and Ubuntu 24.04 for arm64. Pull requests run
+the same build and tests. Browser interaction tests run on amd64.
 
-| Artifact | Architecture | Build host |
-| --- | --- | --- |
-| `cockpit-web-linux-amd64` | x86_64 / amd64 | Ubuntu 22.04 |
-| `cockpit-web-linux-arm64` | aarch64 / arm64 | Ubuntu 24.04 ARM |
+On a successful push or manual run, download and unzip `cockpit-web-ci-deb` from
+the workflow run's **Artifacts** section. The download includes both
+`cockpit-web_<version>_<arch>.deb` files and `SHA256SUMS.txt`. The workflow keeps
+downloads from up to 10 runs, and each download expires after 14 days.
 
-Download the matching artifact from a successful workflow run. Each contains
-`cockpit-cli_<version>_linux_<architecture>.tar.gz` and `SHA256SUMS.txt`. Verify
-the checksum with `sha256sum -c SHA256SUMS.txt`, extract the archive, and run
-`./cockpit-cli serve`. The archive includes this guide under `docs/`.
-Artifacts are retained for 14 days. The binaries require the system OpenSSL 3
-runtime. CLI/HTTP integration tests and a smoke test of the extracted release
-binary run on both architectures; browser interaction tests run on amd64.
+From the extracted directory, verify both checksums before installing the
+package for your architecture:
+
+```sh
+sha256sum -c SHA256SUMS.txt &&
+  sudo apt install ./cockpit-web_*_"$(dpkg --print-architecture)".deb
+cockpit-cli serve
+```
 
 Build from this branch with a Rust toolchain and the system OpenSSL development
 packages. On Ubuntu/Debian:
