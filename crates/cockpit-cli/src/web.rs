@@ -75,10 +75,11 @@ async fn prepare_codex_launch_command(account_id: &str) -> Result<String, String
     codex_account::prepare_account_for_injection_from_auth_dir(account_id, Some(&home)).await?;
     let home = home.to_str().ok_or("Codex instance path must be UTF-8")?;
     let home = home.replace('\'', "'\"'\"'");
+    // Using env lets the shell expand both values before either variable changes.
     let bypass = r#""${NO_PROXY:+$NO_PROXY,}${no_proxy:+$no_proxy,}127.0.0.1,127.0.0.0/8,localhost,::1,::1/128""#;
     // Select the auth.json written above even if the instance config prefers a keyring.
     Ok(format!(
-        r#"NO_PROXY={bypass} no_proxy={bypass} CODEX_HOME='{home}' codex -c 'cli_auth_credentials_store="file"'"#
+        r#"env NO_PROXY={bypass} no_proxy={bypass} CODEX_HOME='{home}' codex -c 'cli_auth_credentials_store="file"'"#
     ))
 }
 
