@@ -115,9 +115,18 @@ jobs:
       - name: Test browser interactions without a display
         if: matrix.arch == 'amd64'
         env:
-          HEADLESS_WEB_BROWSER: google-chrome
           COCKPIT_CLI_BINARY: /usr/bin/cockpit-cli
-        run: env -u DISPLAY -u WAYLAND_DISPLAY node scripts/test-headless-web.cjs
+        shell: bash
+        run: |
+          set -euo pipefail
+          # The browser smoke test loads the local fixture on an isolated runner.
+          browser="$RUNNER_TEMP/headless-web-chrome"
+          cat > "$browser" <<'EOF'
+          #!/usr/bin/env bash
+          exec google-chrome --no-sandbox "$@"
+          EOF
+          chmod +x "$browser"
+          env -u DISPLAY -u WAYLAND_DISPLAY HEADLESS_WEB_BROWSER="$browser" node scripts/test-headless-web.cjs
       - name: Stage Debian package (${{ matrix.arch }})
         if: github.event_name == 'push' || github.event_name == 'workflow_dispatch'
         uses: actions/upload-artifact@v6
