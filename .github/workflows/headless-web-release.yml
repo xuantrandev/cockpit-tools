@@ -1,0 +1,199 @@
+name: Release headless web for Linux
+
+on:
+  workflow_dispatch:
+    inputs:
+      version:
+        description: 'Web release version (X.Y.Z, for example 1.5.11)'
+        required: true
+        type: string
+
+permissions:
+  contents: read
+
+jobs:
+  prepare:
+    runs-on: ubuntu-24.04
+    outputs:
+      version: ${{ steps.version.outputs.version }}
+    steps:
+      - name: Validate release input
+        id: version
+        env:
+          VERSION: ${{ inputs.version }}
+          REF_TYPE: ${{ github.ref_type }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          if [[ "$REF_TYPE" != branch ]]; then
+            echo 'Select a branch to release.' >&2
+            exit 1
+          fi
+          if [[ ! "$VERSION" =~ ^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$ ]]; then
+            echo 'Enter a version in X.Y.Z format, without leading zeroes.' >&2
+            exit 1
+          fi
+          echo "version=$VERSION" >> "$GITHUB_OUTPUT"
+
+  build:
+    name: Build Debian package (${{ matrix.arch }})
+    needs: prepare
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - arch: amd64
+            runner: ubuntu-22.04
+          - arch: arm64
+            runner: ubuntu-24.04-arm
+    env:
+      COCKPIT_CLI_VERSION_OVERRIDE: ${{ needs.prepare.outputs.version }}
+      DEB_ARCH: ${{ matrix.arch }}
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: headless-web-deb-${{ matrix.arch }}
+      - name: Install build dependencies
+        run: sudo apt-get update && sudo apt-get install -y dpkg-dev pkg-config libssl-dev
+      - name: Build and package the standalone CLI
+        shell: bash
+        run: |
+          cargo build --locked --release --package cockpit-cli
+          bash scripts/release/build-headless-web-deb.sh \
+            "$COCKPIT_CLI_VERSION_OVERRIDE" "$DEB_ARCH" target/release/cockpit-cli "$RUNNER_TEMP/web-deb"
+      - name: Install and smoke-test the package
+        shell: bash
+        run: |
+          set -euo pipefail
+          package="$RUNNER_TEMP/web-deb/cockpit-web_${COCKPIT_CLI_VERSION_OVERRIDE}_${DEB_ARCH}.deb"
+          test "$(dpkg-deb -f "$package" Package)" = cockpit-web
+          test "$(dpkg-deb -f "$package" Version)" = "$COCKPIT_CLI_VERSION_OVERRIDE"
+          test "$(dpkg-deb -f "$package" Architecture)" = "$DEB_ARCH"
+          sudo apt-get install -y "$package"
+          test "$(env -u DISPLAY -u WAYLAND_DISPLAY /usr/bin/cockpit-cli --version)" = "cockpit-cli $COCKPIT_CLI_VERSION_OVERRIDE"
+
+          smoke_dir="$(mktemp -d)"
+          server_pid=""
+          cleanup() {
+            if [[ -n "$server_pid" ]]; then
+              kill "$server_pid" 2>/dev/null || true
+              wait "$server_pid" 2>/dev/null || true
+            fi
+            rm -rf "$smoke_dir"
+          }
+          trap cleanup EXIT
+          ldd /usr/bin/cockpit-cli > "$smoke_dir/dependencies"
+          if grep -Ei 'not found|lib(gtk|gdk|webkit|javascriptcoregtk|ayatana|appindicator)' "$smoke_dir/dependencies"; then
+            exit 1
+          fi
+
+          token='package-smoke-test-token-not-for-production'
+          env -u DISPLAY -u WAYLAND_DISPLAY \
+            HOME="$smoke_dir" COCKPIT_TOOLS_DATA_DIR="$smoke_dir/accounts" CODEX_HOME="$smoke_dir/codex" \
+            COCKPIT_WEB_TOKEN="$token" /usr/bin/cockpit-cli serve --port 0 > "$smoke_dir/server.log" 2>&1 &
+          server_pid=$!
+          address=""
+          for attempt in {1..50}; do
+            address="$(sed -n 's/^Cockpit browser UI: //p' "$smoke_dir/server.log")"
+            if [[ -n "$address" ]]; then break; fi
+            if ! kill -0 "$server_pid" 2>/dev/null; then break; fi
+            sleep 0.2
+          done
+          if [[ -z "$address" ]]; then
+            cat "$smoke_dir/server.log" >&2
+            exit 1
+          fi
+          curl -fsS --max-time 10 "$address" > "$smoke_dir/index.html"
+          grep -Fq 'id="connect-form"' "$smoke_dir/index.html"
+          curl -fsS --max-time 10 -H "Authorization: Bearer $token" \
+            "$address/api/accounts/codex" | jq -e '.accounts == []'
+      - uses: actions/setup-node@v5
+        if: matrix.arch == 'amd64'
+        with:
+          node-version: 22
+      - name: Test browser interactions with the installed CLI
+        if: matrix.arch == 'amd64'
+        env:
+          HEADLESS_WEB_BROWSER: google-chrome
+          COCKPIT_CLI_BINARY: /usr/bin/cockpit-cli
+        run: env -u DISPLAY -u WAYLAND_DISPLAY node scripts/test-headless-web.cjs
+      - uses: actions/upload-artifact@v6
+        with:
+          name: web-deb-${{ matrix.arch }}
+          path: ${{ runner.temp }}/web-deb/*.deb
+          if-no-files-found: error
+          overwrite: true
+
+  publish:
+    name: Publish GitHub Release
+    needs: [prepare, build]
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    concurrency:
+      group: headless-web-release-${{ needs.prepare.outputs.version }}
+      cancel-in-progress: false
+    steps:
+      - uses: actions/download-artifact@v5
+        with:
+          pattern: web-deb-*
+          path: web-deb
+          merge-multiple: true
+      - name: Stage and publish the versioned web release
+        working-directory: web-deb
+        env:
+          GH_REPO: ${{ github.repository }}
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          VERSION: ${{ needs.prepare.outputs.version }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          tag="web-v$VERSION"
+          packages=("cockpit-web_${VERSION}_amd64.deb" "cockpit-web_${VERSION}_arm64.deb")
+          sha256sum "${packages[@]}" > SHA256SUMS.txt
+
+          release="$(gh api --paginate "repos/$GH_REPO/releases?per_page=100" \
+            --jq ".[] | select(.tag_name == \"$tag\") | [.id, .draft] | @tsv")"
+          IFS=$'\t' read -r release_id is_draft <<< "$release"
+          if [[ -n "$release_id" && "$is_draft" != true ]]; then
+            echo "$tag has already been published." >&2
+            exit 1
+          fi
+
+          tag_commit="$(gh api "repos/$GH_REPO/git/matching-refs/tags/$tag" \
+            --jq ".[] | select(.ref == \"refs/tags/$tag\") | .object.sha")"
+          if [[ -z "$tag_commit" ]]; then
+            if [[ -n "$release_id" ]]; then
+              echo "Cannot resume the draft because $tag is missing." >&2
+              exit 1
+            fi
+            gh api "repos/$GH_REPO/git/refs" -f ref="refs/tags/$tag" -f sha="$GITHUB_SHA" > /dev/null
+          elif [[ "$tag_commit" != "$GITHUB_SHA" ]]; then
+            echo "$tag already points to a different commit." >&2
+            exit 1
+          fi
+
+          release_api="repos/$GH_REPO/releases"
+          if [[ -z "$release_id" ]]; then
+            release_id="$(gh api "$release_api" -f tag_name="$tag" -f target_commitish="$GITHUB_SHA" \
+              -f name="Cockpit Web $VERSION" -f body="Headless Linux packages built from $GITHUB_SHA." \
+              -F draft=true -F prerelease=false -f make_latest=false --jq .id)"
+          fi
+          assets=("${packages[@]}" SHA256SUMS.txt)
+          gh release upload "$tag" "${assets[@]}" --clobber
+          uploaded="$(gh api "$release_api/$release_id/assets")"
+          for asset in "${assets[@]}"; do
+            digest="$(sha256sum "$asset" | cut -d ' ' -f 1)"
+            jq -e --arg name "$asset" --arg digest "sha256:$digest" \
+              'any(.[]; .name == $name and .state == "uploaded" and .digest == $digest)' \
+              <<< "$uploaded" > /dev/null
+          done
+          gh api --method PATCH "$release_api/$release_id" \
+            -F draft=false -F prerelease=false -f make_latest=false --jq .html_url

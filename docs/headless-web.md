@@ -19,7 +19,30 @@ instance editing, and the Codex API Service are not included in this web
 interface. Import accounts exported by Cockpit; Codex also accepts `auth.json`.
 Quota information remains unchanged until you select **Refresh quota**.
 
-## Build and start
+## Install a Debian package
+
+From your repository's GitHub Releases page, open a `web-v<version>` release and
+download `SHA256SUMS.txt` and the `cockpit-web_<version>_<arch>.deb` for your
+architecture. Run `dpkg --print-architecture` to check your architecture. For
+example, with version `1.5.11` on `amd64`:
+
+```sh
+grep -F '  cockpit-web_1.5.11_amd64.deb' SHA256SUMS.txt | sha256sum -c -
+sudo apt install ./cockpit-web_1.5.11_amd64.deb
+cockpit-cli serve
+```
+
+The `amd64` package is built and tested on Ubuntu 22.04. The `arm64` package is
+built and tested on Ubuntu 24.04. A Debian or Ubuntu host needs compatible runtime
+packages, which `apt` resolves when you install the `.deb`.
+
+To publish a version, open **Actions → Release headless web for Linux → Run
+workflow** once the workflow is on the default branch. Select a branch that
+contains the workflow, enter a version such as `1.5.11`, and click **Run
+workflow**. Both architectures must pass verification before the workflow
+publishes `web-v1.5.11` for the selected commit.
+
+## Build from source or download CI artifacts
 
 The **Headless browser UI** GitHub Actions workflow builds native release binaries
 for both Linux architectures on pushes to this branch, relevant pull requests, and
@@ -47,6 +70,8 @@ sudo apt-get install -y build-essential pkg-config libssl-dev
 cargo build --locked --release --package cockpit-cli
 ./target/release/cockpit-cli serve
 ```
+
+## Run the web server
 
 The server prints its address, `http://127.0.0.1:1422`, and a randomly generated
 access token. Open the address and enter that token. It changes after every restart.
