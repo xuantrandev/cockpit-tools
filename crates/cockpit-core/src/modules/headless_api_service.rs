@@ -1,6 +1,6 @@
 //! Standalone Codex pool and HTTP gateway. Uses the account store's managed
 //! credential refresh; never projects accounts into client profiles.
-use super::{atomic_write, codex_account, codex_client_policy, data_paths};
+use super::{atomic_write, codex_account, codex_client_policy, data_paths, headless_chat};
 use crate::models::codex::CodexAccount;
 use axum::{
     body::{Body, Bytes},
@@ -498,6 +498,13 @@ async fn forward(g: Gateway, headers: HeaderMap, uri: Uri, body: Bytes) -> Respo
     };
     let start = g.service.inner.next.fetch_add(1, Ordering::Relaxed);
     let mut selected = None;
+    let mut responses_fallback = None;
+    let chat = uri.path() == "/v1/chat/completions";
+    let client_stream = payload["stream"].as_bool().unwrap_or(false);
+    let include_usage = payload["stream_options"]["include_usage"]
+        .as_bool()
+        .unwrap_or(false);
+    let model = payload["model"].as_str().unwrap_or_default().to_owned();
     for offset in 0..c.account_ids.len() {
         let id = &c.account_ids[start.wrapping_add(offset) % c.account_ids.len()];
         let Ok(account) = codex_account::ensure_managed_account_fresh(id).await else {
@@ -507,10 +514,6 @@ async fn forward(g: Gateway, headers: HeaderMap, uri: Uri, body: Bytes) -> Respo
             continue;
         }
         let wire = codex_client_policy::provider_gateway_wire_api_for_account(&account);
-        if !models && ((uri.path().ends_with("/chat/completions")) != (wire == "chat_completions"))
-        {
-            continue;
-        }
         if !account.is_api_key_auth()
             && account.quota.as_ref().is_some_and(|q| {
                 (q.hourly_window_present != Some(false)
@@ -525,21 +528,42 @@ async fn forward(g: Gateway, headers: HeaderMap, uri: Uri, body: Bytes) -> Respo
         {
             continue;
         }
+        if chat && wire == "responses" {
+            if responses_fallback.is_none() {
+                responses_fallback = Some(account);
+            }
+            continue;
+        }
+        if !models && !chat && wire != "responses" {
+            continue;
+        }
         selected = Some(account);
         break;
     }
-    let Some(account) = selected else {
+    let Some(account) = selected.or(responses_fallback) else {
         return failure(
             StatusCode::SERVICE_UNAVAILABLE,
             "No usable pool account supports this endpoint",
         );
     };
     let oauth = !account.is_api_key_auth();
+    let translate =
+        chat && codex_client_policy::provider_gateway_wire_api_for_account(&account) == "responses";
+    if translate {
+        payload = match headless_chat::request(&payload, oauth) {
+            Ok(payload) => payload,
+            Err(message) => return failure(StatusCode::BAD_REQUEST, &message),
+        };
+    }
     let mut base = match upstream_base(&account) {
         Ok(b) => b,
         Err(_) => return failure(StatusCode::BAD_GATEWAY, "Invalid upstream configuration"),
     };
-    let path = uri.path().trim_start_matches("/v1/");
+    let path = if translate {
+        "responses"
+    } else {
+        uri.path().trim_start_matches("/v1/")
+    };
     // Only append fixed, allowlisted endpoint names, never a client-supplied URL.
     base = match base.join(path) {
         Ok(b) => b,
@@ -588,7 +612,6 @@ async fn forward(g: Gateway, headers: HeaderMap, uri: Uri, body: Bytes) -> Respo
         client.post(base)
     }
     .bearer_auth(key);
-    let client_stream = payload["stream"].as_bool().unwrap_or(false);
     if oauth {
         request = request
             .header("originator", "codex_cli_rs")
@@ -635,6 +658,38 @@ async fn forward(g: Gateway, headers: HeaderMap, uri: Uri, body: Bytes) -> Respo
             status,
             "Upstream rejected the request. Check the selected model, account status, and quota.",
         );
+    }
+    if models {
+        let mut chunks = upstream.bytes_stream();
+        let mut bytes = Vec::new();
+        while let Some(chunk) = chunks.next().await {
+            let Ok(chunk) = chunk else {
+                return failure(StatusCode::BAD_GATEWAY, "Model listing interrupted");
+            };
+            if bytes.len() + chunk.len() > 16 * MAX_BODY {
+                return failure(StatusCode::BAD_GATEWAY, "Model listing exceeds limit");
+            }
+            bytes.extend_from_slice(&chunk);
+        }
+        return match serde_json::from_slice(&bytes)
+            .ok()
+            .and_then(|v| headless_chat::models(&v).ok())
+        {
+            Some(value) => Json(value).into_response(),
+            None => failure(StatusCode::BAD_GATEWAY, "Invalid upstream model list"),
+        };
+    }
+    if translate {
+        let response = headless_chat::response(upstream, model, client_stream, include_usage).await;
+        let (parts, body) = response.into_parts();
+        let mut stop = g.stop;
+        let stream = body.into_data_stream().take_until(async move {
+            let _permit = permit;
+            if !*stop.borrow() {
+                let _ = stop.changed().await;
+            }
+        });
+        return Response::from_parts(parts, Body::from_stream(stream));
     }
     let content_type = upstream.headers().get(header::CONTENT_TYPE).cloned();
     if oauth

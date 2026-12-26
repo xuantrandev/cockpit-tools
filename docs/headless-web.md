@@ -133,7 +133,27 @@ leaving the browser UI available. **Remove from pool** keeps the saved account a
 The headless gateway supports `GET /v1/models`, `POST /v1/responses`, and
 `POST /v1/chat/completions`, including streaming. Responses accounts and Codex
 OAuth accounts use Responses; Chat Completions providers use their native
-endpoint. Eligible accounts rotate per request, and credentials refresh through
+endpoint. Chat Completions requests prefer usable native Chat Completions pool
+members, then fall back to Responses members with protocol translation. This
+adapter supports text messages, conversation history, function tools, tool choice,
+parallel tool calls, streaming text/function arguments, and non-streaming replies.
+Tool call IDs are preserved for subsequent tool results. Unsupported content
+(such as images/audio), multiple choices and unsupported request parameters return
+400 rather than being silently discarded. Native routes keep their existing behavior.
+
+The adapter maps `max_tokens`/`max_completion_tokens` to `max_output_tokens` for
+API-key Responses providers. **Codex OAuth does not support an output token limit**;
+that field is omitted for OAuth accounts, so a client's token cap is not enforced
+there. Sampling parameters are forwarded; an upstream that does not support them
+can reject the request. Nonzero frequency/presence penalties are rejected locally.
+The adapter also recognizes SSE when an upstream omits `Content-Type`.
+Streaming clients receive `[DONE]` only after successful upstream completion;
+failed or interrupted streams terminate without a successful finish marker.
+`GET /v1/models` always returns the OpenAI `object: list` / `data` shape and excludes
+upstream instruction metadata. A model list is account-specific and does not
+establish that an unlisted model can or cannot be used.
+
+Eligible accounts rotate per request, and credentials refresh through
 the shared account store. A possibly executed request is never replayed against
 another account. Provider failures retain their HTTP status with a generic
 error message; use individual account refresh to diagnose authorization issues.
@@ -152,7 +172,7 @@ Only one web process can own a data directory at a time. A busy configured port
 produces a visible error instead of silently moving the service.
 
 Agent identity, ChatGPT web sessions, linked desktop-only credentials, protocol
-conversion, desktop account proxies, named pools, budgets, and advanced desktop
+conversion beyond the Chat-to-Responses adapter, desktop account proxies, named pools, budgets, and advanced desktop
 routing are outside this headless gateway. Unsupported account types show a
 reason and cannot be added. Direct account proxy URLs are honored.
 

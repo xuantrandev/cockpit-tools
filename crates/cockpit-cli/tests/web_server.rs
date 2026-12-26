@@ -1112,3 +1112,324 @@ fn configures_headless_api_lan_scope_and_port_while_stopped() {
     assert!(TcpStream::connect(("127.0.0.2", port)).is_err());
     assert!(TcpStream::connect(("127.0.0.1", port)).is_ok());
 }
+
+fn responses_gateway() -> (TestServer, tiny_http::Server, u16, String) {
+    let server = TestServer::start();
+    let upstream = tiny_http::Server::http("127.0.0.1:0").unwrap();
+    let port = upstream.server_addr().to_ip().unwrap().port();
+    let (status, imported)=server.api("POST","/api/accounts/codex/import",&json!({"auth_mode":"apikey","OPENAI_API_KEY":"sk-responses-translation-fixture","api_wire_api":"responses","api_base_url":format!("http://127.0.0.1:{port}/v1")}).to_string());
+    assert_eq!(status, 200, "{imported}");
+    let (_, saved) = server.api("GET", "/api/accounts/codex", "");
+    let id = saved["accounts"][0]["id"].as_str().unwrap();
+    assert_eq!(
+        server
+            .api(
+                "POST",
+                "/api/api-service/accounts/add",
+                &json!({"account_ids":[id]}).to_string()
+            )
+            .0,
+        200
+    );
+    assert_eq!(server.api("POST", "/api/api-service/start", "{}").0, 200);
+    let (_, running) = server.api("GET", "/api/api-service", "");
+    let (_, connection) = server.api("GET", "/api/api-service/connection", "");
+    (
+        server,
+        upstream,
+        running["port"].as_u64().unwrap() as u16,
+        connection["api_key"].as_str().unwrap().to_owned(),
+    )
+}
+
+#[test]
+fn translates_chat_text_tools_history_models_and_errors_through_responses() {
+    let (server, upstream, port, key) = responses_gateway();
+    let worker = std::thread::spawn(move || {
+        for turn in 0..5 {
+            let mut request = upstream
+                .recv_timeout(Duration::from_secs(10))
+                .unwrap()
+                .unwrap();
+            let mut body = String::new();
+            request.as_reader().read_to_string(&mut body).unwrap();
+            let (status, content_type, response) = if turn == 0 {
+                assert_eq!(request.url(), "/v1/models");
+                (
+                    200,
+                    "application/json",
+                    json!({"models":[{"slug":"fixture","base_instructions":"private metadata"}]})
+                        .to_string(),
+                )
+            } else {
+                assert_eq!(request.url(), "/v1/responses");
+                let payload: Value = serde_json::from_str(&body).unwrap();
+                assert_eq!(payload["stream"], true);
+                assert!(payload.get("messages").is_none());
+                assert_eq!(payload["max_output_tokens"], 50);
+                if turn == 4 {
+                    (
+                        429,
+                        "application/json",
+                        r#"{"error":"sk-responses-translation-fixture"}"#.into(),
+                    )
+                } else {
+                    let output = if turn == 2 {
+                        assert_eq!(payload["tools"][0]["name"], "clock");
+                        assert_eq!(
+                            payload["tool_choice"],
+                            json!({"type":"function","name":"clock"})
+                        );
+                        json!([{"type":"function_call","call_id":"clock_1","name":"clock","arguments":"{}"}])
+                    } else {
+                        if turn == 3 {
+                            assert_eq!(payload["input"][1]["type"], "function_call");
+                            assert_eq!(
+                                payload["input"][2],
+                                json!({"type":"function_call_output","call_id":"clock_1","output":"12:00"})
+                            );
+                        }
+                        json!([{"type":"message","content":[{"type":"output_text","text":"Xin chào"}]}])
+                    };
+                    let response = json!({"id":"resp_mock","model":"fixture","status":"completed","output":output,"usage":{"input_tokens":4,"output_tokens":2,"total_tokens":6}});
+                    let data = format!(
+                        "data: {}\n\ndata: [DONE]\n\n",
+                        json!({"type":"response.completed","response":response})
+                    );
+                    (200, "text/event-stream", data)
+                }
+            };
+            request
+                .respond(
+                    tiny_http::Response::from_string(response)
+                        .with_status_code(status)
+                        .with_header(
+                            tiny_http::Header::from_bytes("Content-Type", content_type).unwrap(),
+                        ),
+                )
+                .unwrap();
+        }
+    });
+    let (status, models) = gateway_request(port, "GET", "/v1/models", &key, "");
+    assert_eq!(status, 200);
+    let models: Value = serde_json::from_str(&models).unwrap();
+    assert_eq!(models["data"][0]["id"], "fixture");
+    assert!(!models.to_string().contains("private metadata"));
+    let mut chat = json!({"model":"fixture","messages":[{"role":"user","content":"hello"}],"max_tokens":50,"stream":true,"stream_options":{"include_usage":true}});
+    let (status, text) = gateway_request(
+        port,
+        "POST",
+        "/v1/chat/completions",
+        &key,
+        &chat.to_string(),
+    );
+    assert_eq!(status, 200);
+    assert!(text.contains("Xin chào") && text.contains("[DONE]") && text.contains("prompt_tokens"));
+    chat["stream"] = json!(false);
+    chat["tools"] = json!([{"type":"function","function":{"name":"clock","parameters":{"type":"object","properties":{}}}}]);
+    chat["tool_choice"] = json!({"type":"function","function":{"name":"clock"}});
+    let (status, tool) = gateway_request(
+        port,
+        "POST",
+        "/v1/chat/completions",
+        &key,
+        &chat.to_string(),
+    );
+    assert_eq!(status, 200);
+    let tool: Value = serde_json::from_str(&tool).unwrap();
+    assert_eq!(tool["choices"][0]["finish_reason"], "tool_calls");
+    chat["messages"].as_array_mut().unwrap().extend([
+        tool["choices"][0]["message"].clone(),
+        json!({"role":"tool","tool_call_id":"clock_1","content":"12:00"}),
+    ]);
+    chat["stream"] = json!(true);
+    let (status, followup) = gateway_request(
+        port,
+        "POST",
+        "/v1/chat/completions",
+        &key,
+        &chat.to_string(),
+    );
+    assert_eq!(status, 200);
+    assert!(followup.contains("Xin chào"));
+    let (status, error) = gateway_request(
+        port,
+        "POST",
+        "/v1/chat/completions",
+        &key,
+        &chat.to_string(),
+    );
+    assert_eq!(status, 429);
+    assert!(!error.contains("sk-responses-translation-fixture"));
+    chat["n"] = json!(2);
+    assert_eq!(
+        gateway_request(
+            port,
+            "POST",
+            "/v1/chat/completions",
+            &key,
+            &chat.to_string()
+        )
+        .0,
+        400
+    );
+    worker.join().unwrap();
+    assert_eq!(server.api("POST", "/api/api-service/stop", "{}").0, 200);
+}
+
+#[test]
+fn rejects_incomplete_translated_nonstream_response() {
+    let (_server, upstream, port, key) = responses_gateway();
+    let worker = std::thread::spawn(move || {
+        let request = upstream
+            .recv_timeout(Duration::from_secs(10))
+            .unwrap()
+            .unwrap();
+        request
+            .respond(
+                tiny_http::Response::from_string(
+                    "data: {\"type\":\"response.output_text.delta\",\"delta\":\"partial\"}\n\n",
+                )
+                .with_header(
+                    tiny_http::Header::from_bytes("Content-Type", "text/event-stream").unwrap(),
+                ),
+            )
+            .unwrap();
+    });
+    let (status, body) = gateway_request(
+        port,
+        "POST",
+        "/v1/chat/completions",
+        &key,
+        r#"{"model":"fixture","messages":[{"role":"user","content":"hello"}]}"#,
+    );
+    assert_eq!(status, 502);
+    assert!(!body.contains("partial"));
+    worker.join().unwrap();
+}
+
+#[test]
+fn prefers_native_chat_accounts_over_responses_fallback() {
+    let (server, fallback, port, key) = responses_gateway();
+    let native = tiny_http::Server::http("127.0.0.1:0").unwrap();
+    let native_port = native.server_addr().to_ip().unwrap().port();
+    assert_eq!(server.api("POST","/api/accounts/codex/import",&json!({"auth_mode":"apikey","OPENAI_API_KEY":"sk-native-priority-fixture","api_wire_api":"chat_completions","api_base_url":format!("http://127.0.0.1:{native_port}/v1/chat/completions")}).to_string()).0,200);
+    let (_, saved) = server.api("GET", "/api/accounts/codex", "");
+    let ids: Vec<_> = saved["accounts"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|a| a["id"].clone())
+        .collect();
+    server.api(
+        "POST",
+        "/api/api-service/accounts/add",
+        &json!({"account_ids":ids}).to_string(),
+    );
+    let worker = std::thread::spawn(move || {
+        for _ in 0..2 {
+            let request = native
+                .recv_timeout(Duration::from_secs(10))
+                .unwrap()
+                .unwrap();
+            assert_eq!(request.url(), "/v1/chat/completions");
+            request
+                .respond(
+                    tiny_http::Response::from_string(r#"{"id":"native","choices":[]}"#)
+                        .with_header(
+                            tiny_http::Header::from_bytes("Content-Type", "application/json")
+                                .unwrap(),
+                        ),
+                )
+                .unwrap();
+        }
+    });
+    for _ in 0..2 {
+        let (status, body) = gateway_request(
+            port,
+            "POST",
+            "/v1/chat/completions",
+            &key,
+            r#"{"model":"fixture","messages":[{"role":"user","content":"hello"}]}"#,
+        );
+        assert_eq!(status, 200);
+        assert!(body.contains("native"));
+    }
+    worker.join().unwrap();
+    assert!(fallback
+        .recv_timeout(Duration::from_millis(50))
+        .unwrap()
+        .is_none());
+}
+
+#[test]
+fn stopping_gateway_cancels_translated_stream_without_success_marker() {
+    let server = TestServer::start();
+    let upstream = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let upstream_port = upstream.local_addr().unwrap().port();
+    server.api("POST","/api/accounts/codex/import",&json!({"auth_mode":"apikey","OPENAI_API_KEY":"sk-cancel-fixture","api_wire_api":"responses","api_base_url":format!("http://127.0.0.1:{upstream_port}/v1")}).to_string());
+    let (_, saved) = server.api("GET", "/api/accounts/codex", "");
+    server.api(
+        "POST",
+        "/api/api-service/accounts/add",
+        &json!({"account_ids":[saved["accounts"][0]["id"]]}).to_string(),
+    );
+    server.api("POST", "/api/api-service/start", "{}");
+    let (_, running) = server.api("GET", "/api/api-service", "");
+    let (_, connection) = server.api("GET", "/api/api-service/connection", "");
+    let port = running["port"].as_u64().unwrap() as u16;
+    let key = connection["api_key"].as_str().unwrap().to_owned();
+    let (release, wait) = std::sync::mpsc::channel();
+    let worker = std::thread::spawn(move || {
+        let (mut socket, _) = upstream.accept().unwrap();
+        socket
+            .set_read_timeout(Some(Duration::from_secs(10)))
+            .unwrap();
+        let mut reader = BufReader::new(socket.try_clone().unwrap());
+        let mut length = 0;
+        loop {
+            let mut line = String::new();
+            reader.read_line(&mut line).unwrap();
+            if line == "\r\n" {
+                break;
+            }
+            if let Some(value) = line.to_lowercase().strip_prefix("content-length:") {
+                length = value.trim().parse().unwrap();
+            }
+        }
+        let mut payload = vec![0; length];
+        reader.read_exact(&mut payload).unwrap();
+        let data = "data: {\"type\":\"response.output_text.delta\",\"delta\":\"partial\"}\n\n";
+        write!(socket,"HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nTransfer-Encoding: chunked\r\n\r\n{:x}\r\n{}\r\n",data.len(),data).unwrap();
+        socket.flush().unwrap();
+        wait.recv_timeout(Duration::from_secs(10)).unwrap();
+    });
+    let (seen, ready) = std::sync::mpsc::channel();
+    let client = std::thread::spawn(move || {
+        let mut socket = TcpStream::connect(("127.0.0.1", port)).unwrap();
+        socket
+            .set_read_timeout(Some(Duration::from_secs(10)))
+            .unwrap();
+        let body =
+            r#"{"model":"fixture","stream":true,"messages":[{"role":"user","content":"hello"}]}"#;
+        write!(socket,"POST /v1/chat/completions HTTP/1.1\r\nHost: localhost\r\nAuthorization: Bearer {key}\r\nContent-Type: application/json\r\nConnection: close\r\nContent-Length: {}\r\n\r\n{body}",body.len()).unwrap();
+        let mut all = Vec::new();
+        let mut buffer = [0; 4096];
+        loop {
+            let n = socket.read(&mut buffer).unwrap();
+            assert_ne!(n, 0);
+            all.extend_from_slice(&buffer[..n]);
+            if String::from_utf8_lossy(&all).contains("partial") {
+                break;
+            }
+        }
+        seen.send(()).unwrap();
+        socket.read_to_end(&mut all).unwrap();
+        assert!(!String::from_utf8_lossy(&all).contains("[DONE]"));
+    });
+    ready.recv_timeout(Duration::from_secs(10)).unwrap();
+    assert_eq!(server.api("POST", "/api/api-service/stop", "{}").0, 200);
+    client.join().unwrap();
+    release.send(()).unwrap();
+    worker.join().unwrap();
+}

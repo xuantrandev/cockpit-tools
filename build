@@ -1,0 +1,10 @@
+
+cd /home/ubuntu/cockpit-tools-headless
+sudo apt-get update
+sudo apt-get install -y build-essential pkg-config libssl-dev
+source "$HOME/.cargo/env"
+cargo build --locked --release --package cockpit-cli
+
+Then run:
+
+./target/release/cockpit-cli serve
