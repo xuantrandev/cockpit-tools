@@ -1,7 +1,7 @@
 {
   "name": "cockpit-tools",
   "private": true,
-  "version": "1.5.10",
+  "version": "1.6.9",
   "type": "module",
   "scripts": {
     "dev": "vite",
@@ -16,6 +16,7 @@
     "proxy-engine:bundle-config": "node scripts/proxy-engine-bundle-config.cjs",
     "typecheck": "tsc --noEmit",
     "build": "npm run sync-version && tsc && vite build",
+    "release:mac": "node scripts/release/build-local-macos.cjs",
     "release:preflight": "node scripts/release/preflight.cjs",
     "preview": "vite preview",
     "pretauri:dev": "npm run typecheck",
@@ -50,6 +51,7 @@
     "react": "^19.1.0",
     "react-dom": "^19.1.0",
     "react-i18next": "^16.5.3",
+    "react-markdown": "^10.1.0",
     "tailwind-merge": "^3.4.0",
     "zustand": "^5.0.10"
   },

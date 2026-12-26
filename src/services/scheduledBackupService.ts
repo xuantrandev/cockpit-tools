@@ -1,4 +1,5 @@
 import { invoke } from '@tauri-apps/api/core';
+import type { TFunction } from 'i18next';
 import { type DataTransferSelection, exportDataTransferBundle } from './dataTransferService';
 import { ALL_PLATFORM_IDS, PlatformId } from '../types/platform';
 import type { CodexAccount } from '../types/codex';
@@ -31,6 +32,7 @@ export interface BackupUsageEntry {
 }
 
 export interface BackupUsageSummary {
+  repair_reclaimable_bytes: number;
   total_file_count: number;
   total_size_bytes: number;
   entries: BackupUsageEntry[];
@@ -112,8 +114,17 @@ export interface ManagedBackupResult {
   path: string;
   executed_at: string;
   deleted_files: string[];
+  cleanup_error?: string;
+  last_run_error?: string;
   selection: DataTransferSelection;
   trigger: AutoBackupTrigger;
+}
+
+export function backupMaintenanceWarning(t: TFunction, backup: ManagedBackupResult): string {
+  return [
+    backup.cleanup_error && t('settings.transfer.backup.feedback.cleanupFailed', { error: backup.cleanup_error }),
+    backup.last_run_error && t('settings.transfer.backup.feedback.timeSaveFailed', { error: backup.last_run_error }),
+  ].filter(Boolean).join(' · ');
 }
 
 function dispatchAutoBackupStateChanged() {
@@ -234,8 +245,8 @@ export async function cancelBackupDirectoryChange(migrationId: string): Promise<
   return invoke<boolean>('cancel_backup_directory_change', { migrationId });
 }
 
-export async function cleanupBehaviorBackups(): Promise<BackupCleanupResult> {
-  const result = await invoke<BackupCleanupResult>('cleanup_behavior_backups');
+export async function cleanupBehaviorBackups(repairOnly = false): Promise<BackupCleanupResult> {
+  const result = await invoke<BackupCleanupResult>('cleanup_behavior_backups', { repairOnly });
   dispatchAutoBackupStateChanged();
   return result;
 }
@@ -415,11 +426,14 @@ export async function createManagedBackup(params: {
     fileName,
     content: JSON.stringify(bundle, null, 2),
   });
-  const deletedFiles = await cleanupAutoBackupFilesInternal(params.retentionDays);
-
-  if (params.markAsLastRun !== false) {
-    await updateAutoBackupLastRunInternal(executedAt.toISOString());
-  }
+  // Both backup files are committed. Housekeeping cannot invalidate the copy
+  // or prevent the caller from uploading it.
+  const [cleanup, lastRun] = await Promise.allSettled([
+    cleanupAutoBackupFilesInternal(params.retentionDays),
+    params.markAsLastRun === false ? undefined : updateAutoBackupLastRunInternal(executedAt.toISOString()),
+  ]);
+  if (cleanup.status === 'rejected') console.warn('[Backup] Expired file cleanup failed', cleanup.reason);
+  if (lastRun.status === 'rejected') console.warn('[Backup] Could not record backup time', lastRun.reason);
 
   dispatchAutoBackupStateChanged();
 
@@ -427,13 +441,41 @@ export async function createManagedBackup(params: {
     file_name: fileName,
     path,
     executed_at: executedAt.toISOString(),
-    deleted_files: deletedFiles,
+    deleted_files: cleanup.status === 'fulfilled' ? cleanup.value : [],
+    cleanup_error: cleanup.status === 'rejected' ? String(cleanup.reason) : undefined,
+    last_run_error: lastRun.status === 'rejected' ? String(lastRun.reason) : undefined,
     selection: params.selection,
     trigger: params.trigger,
   };
 }
 
-export async function backUpRefreshedCodexAccount(account: CodexAccount): Promise<ManagedBackupResult | null> {
+// Every refresh backup exports all platforms. Keep at most one running export
+// and one waiting snapshot per account. A failed write still reaches its caller.
+let refreshExport = Promise.resolve();
+const waitingRefreshes = new Map<string, {
+  account: CodexAccount;
+  result: Promise<ManagedBackupResult | null>;
+}>();
+
+export function backUpRefreshedCodexAccount(account: CodexAccount): Promise<ManagedBackupResult | null> {
+  const waiting = waitingRefreshes.get(account.id);
+  if (waiting) {
+    if ((account.token_generation ?? 0) >= (waiting.account.token_generation ?? 0)) {
+      waiting.account = account;
+    }
+    return waiting.result;
+  }
+  const result = refreshExport.then(() => {
+    const target = waitingRefreshes.get(account.id)!.account;
+    waitingRefreshes.delete(account.id);
+    return saveRefreshedAccountBackup(target);
+  });
+  waitingRefreshes.set(account.id, { account, result });
+  refreshExport = result.then(() => undefined, () => undefined);
+  return result;
+}
+
+async function saveRefreshedAccountBackup(account: CodexAccount): Promise<ManagedBackupResult | null> {
   const settings = await getAutoBackupSettings();
   if (!settings.enabled || !settings.include_accounts) return null;
   return createManagedBackup({

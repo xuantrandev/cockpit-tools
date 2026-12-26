@@ -36,6 +36,104 @@ fn plan(accounts: &[&Account], state: ResetState, now: i64) -> ResetPlan {
 }
 
 #[test]
+fn quota_reset_uses_five_hour_buckets_but_sends_to_selected_models() {
+    let claude = "claude-sonnet-5-5-low";
+    let gemini = "gemini-4-neon-medium";
+    let models = [claude.to_owned(), gemini.to_owned()];
+    let first = account(
+        "first",
+        &[
+            ("3p-5h", 100, ""),
+            ("gemini-5h", 99, NEXT_WINDOW),
+            ("gemini-weekly", 100, NEXT_WINDOW),
+            (gemini, 100, NEXT_WINDOW),
+        ],
+    );
+    let second = account("second", &[("gemini-5h", 100, NEXT_WINDOW)]);
+    let plan = plan_quota_reset(
+        &[&first, &second],
+        &models,
+        ResetState::default(),
+        now(),
+        COOLDOWN_MS,
+    );
+    let mut pairs: Vec<_> = plan.pairs.values().cloned().collect();
+    pairs.sort();
+    assert_eq!(
+        pairs,
+        [
+            ("first".into(), claude.into()),
+            ("second".into(), gemini.into())
+        ]
+    );
+    for (key, (id, _)) in &plan.pairs {
+        assert!(plan.target_is_current(key, if id == "first" { &first } else { &second }));
+        assert!(!plan.target_is_current(
+            key,
+            &account(id, &[("3p-5h", 99, ""), ("gemini-5h", 99, NEXT_WINDOW)])
+        ));
+    }
+}
+
+#[test]
+fn quota_reset_handles_successive_full_buckets_without_a_reset_time() {
+    let models = ["claude-sonnet-5-5-low".to_owned()];
+    let check = |state, at: i64| {
+        let mut full = account("first", &[("3p-5h", 100, "")]);
+        full.quota.as_mut().unwrap().last_updated = at / 1000;
+        plan_quota_reset(&[&full], &models, state, at, COOLDOWN_MS)
+    };
+    let first = check(ResetState::default(), now());
+    assert_eq!(first.pairs.len(), 1);
+    let restarted = serde_json::from_str(&serde_json::to_string(&first.state).unwrap()).unwrap();
+    let later = check(restarted, now() + COOLDOWN_MS);
+    assert!(later.pairs.is_empty());
+    let populated = account("first", &[("3p-5h", 100, NEXT_WINDOW)]);
+    assert!(plan_quota_reset(
+        &[&populated],
+        &models,
+        later.state.clone(),
+        now() + COOLDOWN_MS,
+        COOLDOWN_MS
+    )
+    .pairs
+    .is_empty());
+    let next = check(later.state, now() + 5 * 3_600_000 + RESET_SAFETY_MARGIN_MS);
+    assert_eq!(next.pairs.len(), 1);
+}
+
+#[test]
+fn quota_reset_uses_only_fresh_quota_sources() {
+    let model = "gemini-4-neon-medium";
+    let mut a = account(
+        "first",
+        &[("gemini:5h", 100, NEXT_WINDOW), (model, 30, FIRST_WINDOW)],
+    );
+    let ready = |a: &Account| {
+        !plan_quota_reset(
+            &[a],
+            &[model.into()],
+            ResetState::default(),
+            now(),
+            COOLDOWN_MS,
+        )
+        .pairs
+        .is_empty()
+    };
+    assert!(ready(&a));
+    a.quota.as_mut().unwrap().quota_data_stale = true;
+    assert!(!ready(&a));
+    a.quota.as_mut().unwrap().quota_summary_stale = true;
+    assert!(!ready(&a));
+    let quota = a.quota.as_mut().unwrap();
+    quota.quota_data_stale = false;
+    quota.models[1].percentage = 100;
+    assert!(ready(&a));
+    a.quota.as_mut().unwrap().is_forbidden = true;
+    assert!(!ready(&a));
+}
+
+#[test]
 fn quota_reset_targets_only_matching_account_models() {
     let first = account(
         "first",
@@ -207,4 +305,49 @@ fn quota_reset_cooldown_applies_only_to_ordinary_reset_tasks() {
         let schedule = normalize_schedule(serde_json::from_value(schedule).unwrap());
         assert_eq!(schedule.quota_reset_cooldown_minutes, minutes);
     }
+}
+
+#[test]
+fn weekly_reset_uses_the_shared_gemini_window_for_neon() {
+    let model = "gemini-4-neon-medium";
+    let schedule = normalize_schedule(
+        serde_json::from_value(serde_json::json!({
+            "repeatMode": "daily",
+            "selectedAccounts": ["one@example.invalid", "two@example.invalid"],
+            "selectedModels": [model],
+            "wakeOnReset": true,
+            "weeklyResetOnly": true
+        }))
+        .unwrap(),
+    );
+    let mut state = ResetState::default();
+    let old = "2026-12-13T01:36:12Z";
+    let next = "2026-12-20T01:36:12Z";
+    let at = DateTime::parse_from_rfc3339(old)
+        .unwrap()
+        .timestamp_millis();
+    let snapshot = |id: &str, remaining: i32, reset: &str, updated: i64| {
+        let mut account = account(id, &[("gemini-weekly", remaining, reset)]);
+        account.quota.as_mut().unwrap().quota_summary_updated_at = Some(updated / 1000);
+        account
+    };
+    let before = [
+        snapshot("one", 0, old, at - 60_000),
+        snapshot("two", 45, next, at - 60_000),
+    ];
+    assert!(observe_weekly_resets(&before, &schedule, &mut state, at - 60_000).is_empty());
+    let after = [
+        snapshot("one", 100, next, at + 1000),
+        snapshot("two", 45, next, at + 1000),
+    ];
+    let targets = observe_weekly_resets(&after, &schedule, &mut state, at + 1000);
+    assert_eq!(
+        targets.len(),
+        1,
+        "only one account crossed its weekly reset"
+    );
+    let target = targets.values().next().unwrap();
+    assert_eq!(target.account_id, "one");
+    assert_eq!(target.model, model);
+    assert_eq!(target.completed_boundary, at);
 }

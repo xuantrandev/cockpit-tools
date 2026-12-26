@@ -255,8 +255,8 @@ async fn start_login_with_platform(platform: &str) -> Result<CodebuddyOAuthStart
     }
 
     logger::log_info(&format!(
-        "[CodeBuddy OAuth] 登录已启动: login_id={}, state={}",
-        login_id, state
+        "[CodeBuddy OAuth] 登录已启动: login_id={}",
+        login_id
     ));
 
     Ok(CodebuddyOAuthStartResponse {
@@ -1383,6 +1383,8 @@ pub struct CheckinResponse {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub message: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
+    pub warning: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub reward: Option<serde_json::Value>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub credit: Option<i64>,
@@ -1656,6 +1658,7 @@ pub async fn perform_checkin(
         return Ok(CheckinResponse {
             success: false,
             message: Some(api_msg),
+            warning: None,
             reward: None,
             credit: None,
             streak_days: None,
@@ -1697,6 +1700,7 @@ pub async fn perform_checkin(
     Ok(CheckinResponse {
         success,
         message,
+        warning: None,
         reward,
         credit,
         streak_days,

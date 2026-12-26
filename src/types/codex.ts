@@ -1,27 +1,6 @@
 import { isOpenAIOfficialUsageAccount } from "../utils/openaiOfficialUsage";
-
-export interface CodexWorkbuddyDelegateModel {
-  id: string;
-  name: string;
-}
-
-export interface CodexWorkbuddyDelegateCatalog {
-  models: CodexWorkbuddyDelegateModel[];
-  currentModelId: string;
-  reasoningEfforts: string[];
-  currentReasoningEffort?: string | null;
-}
-
-export interface CodexWorkbuddyDelegateProfile {
-  id: string;
-  apiKeyId: string;
-  workbuddyAccountId: string;
-  profileDir: string;
-  publicModel: string;
-  modelId: string;
-  reasoningEffort: string;
-  launchCommand: string;
-}
+import getAntigravityTierBadge from "../utils/antigravityTier.mjs";
+import { getCodebuddySuiteSnapshotPlanBadge } from "../presentation/codebuddyPlanBadge";
 
 export type CodexApiProviderMode = "openai_builtin" | "custom";
 export type CodexProviderWireApi = "responses" | "chat_completions" | "anthropic";
@@ -128,6 +107,7 @@ export interface CodexAccount {
   api_wire_api?: CodexProviderWireApi | null;
   api_auth_scheme?: "x-api-key" | "bearer" | null;
   api_supports_websockets?: boolean;
+  api_responses_tools?: "auto" | "search" | "code_mode_only";
   api_supports_vision?: boolean;
   api_model_vision_support?: Record<string, boolean>;
   api_vision_routing_model?: string | null;
@@ -146,6 +126,8 @@ export interface CodexAccount {
   plan_type?: string;
   /** View-only subscription badge copied from an explicitly linked source. Never credentials or quota. */
   service_source_plan_badge?: CodexPlanBadgePresentation;
+  /** Display-only source status for API pool health, never used for routing. */
+  service_source_issue?: "auth" | "quota" | "unavailable" | "unconfirmed";
   /** Backend-owned historical service attribution; display only, never route authorization. */
   api_service_source_account_id?: string;
   subscription_active_until?: string;
@@ -160,6 +142,7 @@ export interface CodexAccount {
   account_name?: string;
   account_structure?: string;
   account_note?: string;
+  auto_switch_thresholds?: [number, number];
   /** 账号级出口代理；留空时使用现有全局/API 服务代理。 */
   egress_proxy_url?: string | null;
   /** Explicit direct mode; absent on older accounts means follow existing defaults. */
@@ -203,6 +186,7 @@ export interface CodexAccount {
 }
 
 export interface CodexAccountNoteUpdate {
+  switchThresholds?: "global" | { custom: [number, number] };
   note?: string;
   twoFactorSecret?: string;
   accountPassword?: string;
@@ -949,6 +933,27 @@ function normalizeCodeReviewWindow(
   };
 }
 
+export function getCodexSkydiveUsage(account?: CodexAccount | null) {
+  if (!account || isCodexApiKeyAccount(account) || isCodexAgentIdentityAccount(account)
+    || isCodexWebSessionAccount(account) || isCodexPendingOAuthAccount(account)) return null;
+
+  const raw = toJsonRecord(account.quota?.raw_data);
+  const skydive = toJsonRecord(raw?.cockpit_skydive);
+  const usage = toJsonRecord(skydive?.usage);
+  const percent = usage?.remaining_percent;
+  if (typeof percent !== "number" || !Number.isFinite(percent) || percent < 0 || percent > 100) {
+    return null;
+  }
+  const reset = usage?.reset_at;
+  return {
+    percent,
+    trial: usage?.is_trial === true,
+    resetAt: usage?.will_reset !== false && typeof reset === "number" && reset > 0
+      && Number.isFinite(new Date(reset * 1000).getTime()) ? reset : undefined,
+    checkedAt: typeof skydive?.checked_at === "number" ? skydive.checked_at : undefined,
+  };
+}
+
 export function getCodexCodeReviewQuotaMetric(
   quota: CodexQuota | undefined,
 ): CodexCodeReviewQuotaMetric | null {
@@ -1278,7 +1283,9 @@ function normalizeCodexProTier(value?: string): 100 | 200 | 500 | undefined {
   return undefined;
 }
 
-function getCodexProTier(account: CodexAccount): 100 | 200 | 500 {
+type CodexPlanSource = Pick<CodexAccount, 'plan_type' | 'auth_file_plan_type' | 'quota'>;
+
+function getCodexProTier(account: CodexPlanSource): 100 | 200 | 500 {
   const planTier = normalizeCodexProTier(account.plan_type);
   if (planTier === 100 || planTier === 500) return planTier;
 
@@ -1293,47 +1300,15 @@ function getCodexProTier(account: CodexAccount): 100 | 200 | 500 {
   return legacyTier === 100 ? 100 : 200;
 }
 
-function getCodexPlanBadgeLabel(account: CodexAccount): string {
-  if (isCodexChatgptPlanAccount(account)) return account.plan_type?.trim() || "ChatGPT";
-  if (isCodexOfficialApiAccount(account)) return CODEX_OFFICIAL_API_LABEL;
-  if (isCodexNewApiAccount(account)) {
-    return account.plan_type?.trim() || "Cockpit Api";
-  }
-  if (isCodexApiKeyAccount(account)) {
-    return "API";
-  }
-  const effectivePlanKey = getCodexEffectivePlanKey(account);
-  const baseLabel = getCodexPlanDisplayName(effectivePlanKey);
-  if (effectivePlanKey !== "pro") {
-    return baseLabel;
-  }
-
-  return `${baseLabel} ${getCodexProTier(account)}`;
-}
-
-function getCodexPlanBadgeClass(account: CodexAccount): string {
-  if (isCodexOfficialApiAccount(account)) return "api-key codex-official-api";
-  const official = isCodexChatgptPlanAccount(account);
-  if (official && !account.plan_type?.trim()) return "api-key chatgpt-plan";
-  if (isCodexNewApiAccount(account)) {
-    return "api-key new-api-exclusive";
-  }
-  const baseClass = official ? normalizeCodexPlanKey(account.plan_type) : getCodexEffectivePlanKey(account);
-  if (baseClass === "plus") {
-    return "plus codex-plus";
-  }
-  if (baseClass !== "pro") {
-    return baseClass;
-  }
-
-  const proTier = getCodexProTier(account);
-  if (proTier === 100) {
-    return "pro codex-pro-lite";
-  }
-  if (proTier === 500) {
-    return "pro codex-pro-500";
-  }
-  return "pro codex-pro-max";
+export function getCodexSubscriptionBadge(
+  source: CodexPlanSource,
+  key = normalizeCodexPlanKey(source.plan_type),
+): CodexPlanBadgePresentation {
+  const label = getCodexPlanDisplayName(key);
+  if (key !== "pro") return { label, className: key === "plus" ? "plus codex-plus" : key };
+  const tier = getCodexProTier(source);
+  const variant = tier === 100 ? "lite" : tier === 500 ? "500" : "max";
+  return { label: `${label} ${tier}`, className: `pro codex-pro-${variant}` };
 }
 
 export interface CodexPlanBadgePresentation {
@@ -1341,19 +1316,48 @@ export interface CodexPlanBadgePresentation {
   className: string;
 }
 
+function hasAntigravityPlan(account: CodexAccount): boolean {
+  return account.api_credential_kind === 'antigravity_acp' || account.api_credential_kind === 'antigravity_oauth';
+}
+
+// ID-only snapshots use the format generated by AcpLaunchPlatform::account_id.
+export function codexSnapshotPlanPlatform(id?: string) {
+  const match = id?.match(/^codex_(antigravity|workbuddy)_[a-f0-9]{32}$/);
+  return match?.[1] === 'antigravity' ? 'antigravity' : match ? 'workbuddy' : 'codex';
+}
+
 export function getCodexPlanBadgePresentation(
   account: CodexAccount,
   options?: { preserveRawNonProLabel?: boolean },
 ): CodexPlanBadgePresentation {
-  if (isCodexChatgptPlanAccount(account) && account.service_source_plan_badge) return { ...account.service_source_plan_badge };
-  // Plan labels stay text; appearance is handled by the existing capsule styles.
-  const label = options?.preserveRawNonProLabel && !isCodexOfficialApiAccount(account) && getCodexEffectivePlanKey(account) !== 'pro'
-    ? account.plan_type?.trim() || account.auth_file_plan_type?.trim() || getCodexPlanBadgeLabel(account)
-    : getCodexPlanBadgeLabel(account);
-  return {
-    label,
-    className: getCodexPlanBadgeClass(account),
-  };
+  const official = isCodexChatgptPlanAccount(account);
+  const workbuddy = account.api_credential_kind === 'workbuddy_acp';
+  if (account.service_source_plan_badge && (official || workbuddy || hasAntigravityPlan(account) || account.upstream_grok_account_id)) {
+    return { ...account.service_source_plan_badge };
+  }
+  if (hasAntigravityPlan(account)) {
+    const { label, className } = getAntigravityTierBadge({ subscription_tier: account.plan_type });
+    return { label, className };
+  }
+  if (workbuddy) return getCodebuddySuiteSnapshotPlanBadge('workbuddy', account.plan_type);
+  if (isCodexOfficialApiAccount(account)) return { label: CODEX_OFFICIAL_API_LABEL, className: "api-key codex-official-api" };
+
+  const raw = account.plan_type?.trim();
+  const key = official ? normalizeCodexPlanKey(raw) : getCodexEffectivePlanKey(account);
+  const badge = getCodexSubscriptionBadge(account, key);
+  if (official) {
+    badge.label = raw || "ChatGPT";
+    if (!raw) badge.className = "api-key chatgpt-plan";
+  } else if (isCodexNewApiAccount(account)) {
+    badge.label = raw || "Cockpit Api";
+    badge.className = "api-key new-api-exclusive";
+  } else if (isCodexApiKeyAccount(account)) {
+    badge.label = "API";
+  }
+  if (options?.preserveRawNonProLabel && key !== 'pro') {
+    badge.label = raw || account.auth_file_plan_type?.trim() || badge.label;
+  }
+  return badge;
 }
 
 export function getCodexPlanBadgePresentationWithStyle(
@@ -1373,6 +1377,9 @@ export function getCodexPlanBadgePresentationWithStyle(
 export function getCodexPlanFilterKey(account: CodexAccount): string {
   if (isCodexChatgptPlanAccount(account)) return "CHATGPT_PLAN";
   if (isCodexPendingOAuthAccount(account)) return "PENDING";
+  if (hasAntigravityPlan(account) || account.api_credential_kind === 'workbuddy_acp') {
+    return getCodexPlanBadgePresentation(account).label.toUpperCase();
+  }
   if (isCodexOfficialApiAccount(account)) return CODEX_OFFICIAL_API_LABEL;
   return getCodexEffectivePlanKey(account).toUpperCase();
 }
@@ -1735,10 +1742,11 @@ export function getCodexQuotaWindows(
 export function formatCodexResetTime(
   resetTime: number | undefined,
   t: Translate,
+  nowMs: number = Date.now(),
 ): string {
   if (!resetTime) return "";
 
-  const now = Math.floor(Date.now() / 1000);
+  const now = Math.floor(nowMs / 1000);
   const diff = resetTime - now;
 
   if (diff <= 0) return t("common.shared.quota.resetDone");

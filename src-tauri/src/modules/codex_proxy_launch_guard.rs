@@ -151,7 +151,7 @@ fn backup_damaged_policies(path: &Path) -> Result<bool, String> {
     Ok(true)
 }
 
-fn parse_country(body: &[u8]) -> Result<String, String> {
+pub(crate) fn parse_country(body: &[u8]) -> Result<String, String> {
     let text = std::str::from_utf8(body).map_err(|_| UNKNOWN)?;
     let mut found = text.lines().filter_map(|line| line.strip_prefix("loc="));
     let country = found.next().filter(|c| country_valid(c)).ok_or(UNKNOWN)?;
@@ -182,6 +182,13 @@ fn probe_client(proxy: Option<&str>, bypass: Option<&str>) -> Result<reqwest::Cl
     builder.build().map_err(|_| UNKNOWN.into())
 }
 async fn query_country(client: &reqwest::Client, endpoint: &str) -> Result<String, String> {
+    parse_country(&query_trace(client, endpoint).await?)
+}
+
+pub(crate) async fn query_trace(
+    client: &reqwest::Client,
+    endpoint: &str,
+) -> Result<Vec<u8>, String> {
     let mut response = client.get(endpoint).send().await.map_err(|_| UNKNOWN)?;
     if !response.status().is_success() {
         return Err(UNKNOWN.into());
@@ -193,22 +200,15 @@ async fn query_country(client: &reqwest::Client, endpoint: &str) -> Result<Strin
         }
         body.extend_from_slice(&chunk);
     }
-    parse_country(&body)
+    Ok(body)
 }
-pub async fn check_for_launch(account: Option<&str>, home: &Path) -> Result<(), String> {
-    run_check(None, account, home, "launch", None)
-        .await
-        .map(|_| ())
-}
-pub async fn check_launch(
-    app: &tauri::AppHandle,
+pub(crate) async fn preflight_launch(
+    app: Option<&tauri::AppHandle>,
     account: Option<&str>,
     home: &Path,
-    proxy: Option<&CodexLaunchProxy>,
-) -> Result<(), String> {
-    run_check(Some(app), account, home, "launch", proxy)
-        .await
-        .map(|_| ())
+    switch_check: Option<&RecordedCheck>,
+) -> Result<Option<RecordedCheck>, String> {
+    run_check(app, account, home, "launch", None, switch_check).await
 }
 fn route_for_check(
     account: &str,
@@ -258,7 +258,8 @@ pub async fn check_projected_launch(
     home: &Path,
     proxy: &CodexLaunchProxy,
 ) -> Result<(), String> {
-    check_launch(app, account, home, Some(proxy)).await?;
+    // Always probe the actual projected route, even after a successful switch.
+    run_check(Some(app), account, home, "launch", Some(proxy), None).await?;
     verify_profile(home, account.unwrap_or("__client__"), proxy).await
 }
 

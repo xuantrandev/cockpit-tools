@@ -277,6 +277,73 @@ tokio::task_local! {
     static CLIENT_PROXY_URL: String;
 }
 
+/// Resolve the account exit before mutating a binding or closing the running
+/// client. Initialization and the final launch must use the same exit.
+#[derive(Clone)]
+pub(crate) struct PreparedLaunch {
+    platform: &'static str,
+    account_id: Option<String>,
+    proxy: Option<String>,
+}
+
+impl PreparedLaunch {
+    pub(crate) async fn prepare(platform: &'static str, id: Option<&str>) -> Result<Self, String> {
+        let proxy = launch_url(platform, id).await?;
+        Ok(Self { platform, account_id: id.map(str::to_owned), proxy })
+    }
+
+    pub(crate) async fn for_binding(
+        prepared: Option<Self>, platform: &'static str, id: Option<&str>,
+    ) -> Result<Self, String> {
+        match prepared {
+            Some(launch) if launch.platform == platform && launch.account_id.as_deref() == id => Ok(launch),
+            Some(_) => Err("PROXY_BINDING_CHANGED".into()),
+            None => Self::prepare(platform, id).await,
+        }
+    }
+
+    pub(crate) async fn with_requests<T>(
+        &self, operation: impl Future<Output = Result<T, String>>,
+    ) -> Result<T, String> {
+        match self.proxy.as_deref() {
+            Some(url) => ACCOUNT_PROXY.scope(proxy_for_url(url)?, operation).await,
+            None => operation.await,
+        }
+    }
+
+    pub(crate) async fn run_blocking<T: Send + 'static>(
+        self, start: impl FnOnce() -> Result<T, String> + Send + 'static,
+    ) -> Result<T, String> {
+        tokio::task::spawn_blocking(move || self.run(start))
+            .await.map_err(|error| error.to_string())?
+    }
+
+    pub(crate) fn run<T>(&self, start: impl FnOnce() -> T) -> T {
+        with_launch_proxy(self.proxy.clone(), start)
+    }
+}
+
+#[cfg(test)]
+#[tokio::test]
+async fn prepared_launch_uses_the_same_exit_only_for_the_prepared_binding() {
+    for platform in ["kiro", "codebuddy", "github-copilot", "windsurf", "zed", "zcode", "trae", "trae_solo", "minimaxcode"] {
+        let launch = PreparedLaunch {
+            platform, account_id: Some("target".into()),
+            proxy: Some("socks5h://127.0.0.1:9876".into()),
+        };
+        assert!(PreparedLaunch::for_binding(Some(launch.clone()), platform, Some("other")).await.is_err());
+        assert!(PreparedLaunch::for_binding(Some(launch.clone()), platform, None).await.is_err());
+        let launch = PreparedLaunch::for_binding(Some(launch), platform, Some("target")).await.unwrap();
+        assert_eq!(launch.run(launch_proxy_url), launch.proxy);
+        launch.with_requests(async { assert!(proxy().is_some()); Ok(()) }).await.unwrap();
+        assert!(proxy().is_none());
+        assert_eq!(launch.run(launch_proxy_url), launch.proxy);
+        let from_worker = launch.clone().run_blocking(|| Ok(launch_proxy_url())).await.unwrap();
+        assert_eq!(from_worker, launch.proxy);
+        assert_eq!(launch_proxy_url(), None);
+    }
+}
+
 pub(crate) async fn launch<T>(
     platform: &str,
     account_id: Option<&str>,
@@ -287,9 +354,20 @@ pub(crate) async fn launch<T>(
 
 pub(crate) async fn launch_url(platform: &str, id: Option<&str>) -> Result<Option<String>, String> {
     match id {
-        Some(id) => url(platform, id).await,
+        Some(id) => Ok(url(platform, id).await?.map(|entry| client_entry_url(platform, entry))),
         None => Ok(None),
     }
+}
+
+fn client_entry_url(platform: &str, entry: String) -> String {
+    // WorkBuddy AI's Node agent accepts only HTTP(S). The same local listener
+    // supports HTTP CONNECT and SOCKS5, independent of the bound upstream.
+    if platform == "workbuddy_ai" {
+        if let Some(port) = entry.strip_prefix("socks5h://127.0.0.1:") {
+            return format!("http://127.0.0.1:{port}");
+        }
+    }
+    entry
 }
 
 pub(crate) fn with_launch_proxy<T>(url: Option<String>, start: impl FnOnce() -> T) -> T {
@@ -327,6 +405,20 @@ pub(crate) async fn with_route<T>(
     ACCOUNT_PROXY.scope(proxy, operation).await
 }
 
+pub(crate) async fn with_route_error<T, E>(
+    platform: &str,
+    id: &str,
+    operation: impl Future<Output = Result<T, E>>,
+) -> Result<T, E>
+where
+    E: From<String>,
+{
+    let Some(proxy) = request_proxy(platform, id).await.map_err(E::from)? else {
+        return operation.await;
+    };
+    ACCOUNT_PROXY.scope(proxy, operation).await
+}
+
 pub(crate) async fn request_proxy(
     platform: &str,
     id: &str,
@@ -334,9 +426,12 @@ pub(crate) async fn request_proxy(
     let Some(proxy_url) = url(platform, id).await? else {
         return Ok(None);
     };
+    proxy_for_url(&proxy_url).map(Some)
+}
+
+fn proxy_for_url(proxy_url: &str) -> Result<reqwest::Proxy, String> {
     let socks_url = proxy_url.replacen("http://", "socks5h://", 1);
     reqwest::Proxy::all(&socks_url)
-        .map(Some)
         .map_err(|_| "PROXY_INVALID_URL".to_owned())
 }
 
@@ -386,6 +481,27 @@ pub(crate) async fn dependencies(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn workbuddy_ai_launch_uses_http_on_the_same_account_entry() {
+        let entry = "socks5h://127.0.0.1:51588";
+        for platform in ["workbuddy", "codebuddy", "cursor"] {
+            assert_eq!(client_entry_url(platform, entry.into()), entry);
+        }
+        let url = client_entry_url("workbuddy_ai", entry.into());
+        let env = with_launch_proxy(Some(url), launch_environment);
+        for name in [
+            "http_proxy",
+            "HTTP_PROXY",
+            "https_proxy",
+            "HTTPS_PROXY",
+            "all_proxy",
+            "ALL_PROXY",
+        ] {
+            assert!(env.contains(&(name, "http://127.0.0.1:51588".to_string())));
+        }
+        assert!(with_launch_proxy(None, launch_environment).is_empty());
+    }
 
     #[cfg(target_os = "macos")]
     #[test]

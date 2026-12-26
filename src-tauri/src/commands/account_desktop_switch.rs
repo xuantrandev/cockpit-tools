@@ -1,21 +1,4 @@
-/// Only commit Tools' account identity after the real client credential is written.
-/// A launch failure is separate: the credential switch has already succeeded.
-fn complete_desktop_switch<T>(
-    inject: impl FnOnce() -> Result<(), String>,
-    commit: impl FnOnce() -> Result<T, String>,
-    launch_on_switch: bool,
-    launch: impl FnOnce() -> Result<(), String>,
-) -> Result<(T, Option<String>), String> {
-    inject()?;
-    let committed =
-        commit().map_err(|error| format!("ANTIGRAVITY_SWITCH_STATE_SAVE_FAILED: {error}"))?;
-    let launch_error = if launch_on_switch {
-        launch().err()
-    } else {
-        None
-    };
-    Ok((committed, launch_error))
-}
+use crate::modules::antigravity_switch_diagnostics as ag_diag;
 
 pub(crate) async fn switch_account_desktop(
     account_id: String,
@@ -43,100 +26,47 @@ async fn perform_desktop_switch(
     ),
     String,
 > {
+    ag_diag::run("desktop", launch_on_switch, perform_desktop_switch_inner(account_id, launch_on_switch)).await
+}
+
+async fn perform_desktop_switch_inner(
+    account_id: String,
+    launch_on_switch: bool,
+) -> Result<
+    (
+        models::Account,
+        Option<String>,
+        tokio::sync::OwnedSemaphorePermit,
+    ),
+    String,
+> {
     let permit =
         modules::account::try_begin_antigravity_switch(&modules::account::ANTIGRAVITY_SWITCH_GATE)?;
+    ag_diag::acquired();
+    crate::commands::system::antigravity_client_version::desktop().await?;
     if !launch_on_switch {
         modules::account::ensure_antigravity_proxy_no_restart_switch(&account_id).await?;
     }
-    modules::logger::log_info(&format!(
-        "[Antigravity] 开始桌面切号: account_id={}, launch={}",
-        account_id, launch_on_switch
-    ));
-    let account = tokio::time::timeout(
-        Duration::from_secs(60),
-        modules::account::prepare_account_for_injection(&account_id),
-    )
-    .await
-    .map_err(|_| "ANTIGRAVITY_SWITCH_PREPARATION_TIMEOUT".to_string())??;
+    let shared_ide =
+        ag_diag::blocking(crate::commands::system::antigravity_ide_uses_shared_credentials)
+            .await
+            .map_err(|error| error.to_string())?;
+    let reload = launch_on_switch && modules::account::prefer_service_reload(&account_id).await?;
+    let account = modules::account::prepare_antigravity_switch(&account_id).await?;
     // Fail before closing a working client or injecting credentials if its route is unavailable.
     let launch_proxy = modules::antigravity_proxy::launch_proxy(&account.id).await?;
 
     // Version probes, process control, credential access and disk writes must not
     // occupy a Tokio runtime thread. The blocking worker owns the single-flight
     // permit, so dropping a caller cannot start a competing credential write.
-    let (account, launch_error, permit) = tokio::task::spawn_blocking(move || {
-        let auth_mode = resolve_antigravity_desktop_auth_mode()?;
-        if auth_mode == AntigravityDesktopAuthMode::SystemCredential {
-            let (account, launch_error) = modules::antigravity_shared_switch::switch(
-                &account,
-                modules::antigravity_shared_switch::SwitchTarget::Desktop,
-                launch_on_switch,
-                crate::commands::system::antigravity_ide_uses_shared_credentials(),
-                &launch_proxy,
-            )?;
-            return Ok::<_, String>((account, launch_error, permit));
-        }
-        if launch_on_switch {
-            modules::process::ensure_antigravity_legacy_launch_path_configured()?;
-        }
-        let preserved_debug_args = std::cell::Cell::new(Vec::new());
-        let (account, launch_error) = complete_desktop_switch(
-            || {
-                if launch_on_switch {
-                    let default_dir = legacy_antigravity_user_data_dir()?
-                        .to_string_lossy()
-                        .to_string();
-                    preserved_debug_args.set(modules::process::capture_antigravity_restart_debug_args(
-                        modules::process::AntigravityRestartClient::Desktop,
-                        &default_dir,
-                    ));
-                    modules::process::close_antigravity_legacy_instances(
-                        &[default_dir.clone()],
-                        &default_dir,
-                        20,
-                        modules::process::AntigravityCloseMode::Restart,
-                    )?;
-                    let _ = modules::antigravity_legacy_instance::update_default_pid(None);
-                }
-                let db_path = legacy_antigravity_state_db_path()?;
-                modules::db::inject_account_token_to_path(&db_path, &account).map(|_| ())
-            },
-            || {
-                let switched_account = modules::account::commit_switched_account(&account.id)?;
-                if let Err(error) = modules::antigravity_legacy_instance::update_default_settings(
-                    Some(Some(account.id.clone())),
-                    None,
-                    Some(false),
-                ) {
-                    // Preserve the UI's existing best-effort binding behavior.
-                    modules::logger::log_warn(&format!(
-                        "更新 Antigravity 默认实例绑定账号失败: {error}"
-                    ));
-                }
-                Ok(switched_account)
-            },
+    let (account, launch_error, permit) = ag_diag::blocking(move || {
+        let (account, launch_error) = modules::antigravity_shared_switch::switch(
+            &account,
+            modules::antigravity_shared_switch::SwitchTarget::Desktop,
             launch_on_switch,
-            || {
-                let settings = modules::antigravity_legacy_instance::load_default_settings()?;
-                let args = modules::process::merge_antigravity_restart_debug_args(
-                    modules::process::parse_extra_args(&settings.extra_args),
-                    preserved_debug_args.take(),
-                );
-                let pid = modules::process::start_antigravity_legacy_with_args_proxy(
-                    "",
-                    &args,
-                    &launch_proxy,
-                )?;
-                if let Err(error) =
-                    modules::antigravity_legacy_instance::update_default_pid(Some(pid))
-                {
-                    modules::logger::log_warn(&format!(
-                        "更新 Antigravity 默认实例 PID 失败: {}",
-                        error
-                    ));
-                }
-                Ok(())
-            },
+            reload,
+            shared_ide,
+            &launch_proxy,
         )?;
         Ok::<_, String>((account, launch_error, permit))
     })
@@ -146,5 +76,17 @@ async fn perform_desktop_switch(
     modules::websocket::broadcast_account_switched(&account.id, &account.email);
     #[cfg(target_os = "windows")]
     super::antigravity_legacy_instance::emit_usage_changed();
+    if modules::config::get_user_config().antigravity_powertools_auto_sync {
+        let sync_result =
+            tokio::task::spawn_blocking(modules::agy_powertools_sync::sync_accounts)
+                .await
+                .map_err(|error| error.to_string())
+                .and_then(|res| res);
+        if let Err(error) = sync_result {
+            modules::logger::log_warn(&format!(
+                "[PowertoolsSync] 切号后自动同步失败: {error}"
+            ));
+        }
+    }
     Ok((account, launch_error, permit))
 }

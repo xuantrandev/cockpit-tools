@@ -11,25 +11,40 @@ pub(crate) mod legacy_json_input;
 pub(crate) mod antigravity_account_index_store;
 #[path = "../../../crates/cockpit-core/src/modules/codex_account_index_store.rs"]
 pub(crate) mod codex_account_index_store;
+#[path = "../../../crates/cockpit-core/src/modules/codex_client_policy.rs"]
+pub(crate) mod codex_client_policy;
 #[path = "../../../crates/cockpit-core/src/modules/provider_account_index.rs"]
 pub(crate) mod provider_account_index;
+pub(crate) mod provider_account_deletion;
+pub(crate) mod account_export;
+#[path = "../../../crates/cockpit-core/src/modules/provider_identity.rs"]
+pub(crate) mod provider_identity;
+pub(crate) mod provider_identity_maintenance;
 #[path = "../../../crates/cockpit-core/src/modules/query_identity.rs"]
 pub(crate) mod query_identity;
 pub(crate) mod provider_index_maintenance;
+pub(crate) mod provider_json_import;
 pub(crate) mod checkin_state_store;
 pub(crate) mod usage_rollup;
 pub mod announcement;
 pub mod apikey_fun_gemini_cli;
 pub mod apikey_fun_links;
+mod apikey_fun_migration;
 pub(crate) mod apikey_fun_vault;
 pub(crate) mod antigravity_background;
 pub(crate) mod antigravity_background_quota_refresh;
+pub(crate) mod login_quota_refresh;
 pub(crate) mod antigravity_cli_install;
+mod antigravity_cli_error;
 mod antigravity_cli_quota;
+pub(crate) use antigravity_cli_quota::parse_cli_version as parse_antigravity_version;
 pub(crate) mod antigravity_composer_status;
+mod antigravity_tier;
+pub(crate) mod antigravity_unified_oauth;
+mod antigravity_login_files;
 pub mod antigravity_credential;
+pub mod agy_powertools_sync;
 pub mod antigravity_ssh;
-#[cfg(windows)]
 pub(crate) mod antigravity_standalone_acp;
 pub mod antigravity_legacy_instance;
 #[cfg(target_os = "windows")]
@@ -39,6 +54,7 @@ pub mod antigravity_paths;
 pub mod antigravity_proxy;
 pub(crate) mod platform_account_proxy;
 pub(crate) mod antigravity_shared_switch;
+pub(crate) mod antigravity_switch_diagnostics;
 pub mod antigravity_switch_history;
 pub mod antigravity_token_usage;
 pub(crate) mod account_usage_attribution;
@@ -59,7 +75,9 @@ pub(crate) mod claude_desktop_gateway_config;
 pub mod claude_instance;
 pub mod client_version;
 pub(crate) mod client_initialization;
+mod buddy_desktop_session;
 pub mod codebuddy_account;
+mod codebuddy_plan;
 pub(crate) mod codebuddy_cli;
 pub(crate) mod codebuddy_terminal_follow;
 pub mod codebuddy_cn_account;
@@ -115,6 +133,8 @@ pub mod codex_oauth;
 pub mod authorization_browser;
 pub(crate) mod codex_provider_protocol;
 pub(crate) mod codex_provider_discovered_models;
+pub(crate) mod codex_provider_tool_search;
+pub mod dubias_core;
 pub mod codex_pelican;
 pub mod codex_pelican_preview;
 pub mod codex_official_app_server;
@@ -195,6 +215,7 @@ pub mod jetbrains_inject;
 pub mod import;
 pub mod instance;
 pub mod instance_storage_cleanup;
+pub(crate) mod acp_storage;
 pub mod storage_overview;
 pub mod instance_directory_ownership;
 #[path = "../../../crates/cockpit-core/src/modules/instance_registry.rs"]
@@ -248,6 +269,7 @@ pub mod remote_config;
 #[path = "../../../crates/cockpit-core/src/modules/epoch_time.rs"]
 pub(crate) mod epoch_time;
 pub mod secure_account_storage;
+mod sqlite_file_stamp;
 #[path = "../../../crates/cockpit-core/src/modules/account_file_crypto.rs"]
 mod account_file_crypto;
 pub mod sponsor_route_sync;
@@ -278,7 +300,6 @@ pub mod vscode_inject;
 pub mod vscode_paths;
 pub mod wakeup;
 pub mod wakeup_failure_alerts;
-pub mod wakeup_gateway;
 pub mod wakeup_history;
 pub(crate) mod wakeup_history_store;
 #[path = "../../../crates/cockpit-core/src/modules/local_history_store.rs"]
@@ -291,6 +312,7 @@ pub mod webdav_sync;
 pub mod webkit_cache_maintenance;
 pub(crate) mod webkit_legacy_vault;
 pub mod websocket;
+pub mod webview_creation;
 pub mod windows_operation;
 pub mod windsurf_account;
 pub mod windsurf_devin_oauth;
@@ -298,6 +320,8 @@ pub mod windsurf_instance;
 pub mod windsurf_oauth;
 pub mod workbuddy_account;
 pub(crate) mod workbuddy_ai_account;
+pub(crate) mod workbuddy_ai_auto_checkin;
+pub(crate) mod workbuddy_ai_checkin;
 pub(crate) mod workbuddy_ai_oauth;
 pub(crate) mod workbuddy_auth_crypto;
 pub mod workbuddy_auto_checkin;
@@ -336,3 +360,9 @@ pub mod buddy_resource_api;
 
 #[path = "../../../crates/cockpit-core/src/modules/qoder_usage.rs"]
 pub mod qoder_usage;
+
+pub mod client_extensions;
+pub(crate) mod main_window_theme;
+pub mod remote_environment;
+#[cfg(test)]
+pub(crate) mod account_storage_tests;

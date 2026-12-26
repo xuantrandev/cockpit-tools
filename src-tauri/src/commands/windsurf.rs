@@ -44,13 +44,17 @@ pub async fn list_windsurf_accounts() -> Result<Vec<WindsurfAccount>, String> {
 }
 
 #[tauri::command]
-pub fn delete_windsurf_account(account_id: String) -> Result<(), String> {
-    windsurf_account::remove_account(&account_id)
+pub async fn delete_windsurf_account(account_id: String) -> Result<(), String> {
+    tokio::task::spawn_blocking(move || windsurf_account::remove_account(&account_id))
+        .await
+        .map_err(|error| error.to_string())?
 }
 
 #[tauri::command]
-pub fn delete_windsurf_accounts(account_ids: Vec<String>) -> Result<(), String> {
-    windsurf_account::remove_accounts(&account_ids)
+pub async fn delete_windsurf_accounts(account_ids: Vec<String>) -> Result<(), String> {
+    tokio::task::spawn_blocking(move || windsurf_account::remove_accounts(&account_ids))
+        .await
+        .map_err(|error| error.to_string())?
 }
 
 #[tauri::command]
@@ -75,8 +79,15 @@ pub async fn import_windsurf_from_local(app: AppHandle) -> Result<Vec<WindsurfAc
 }
 
 #[tauri::command]
-pub fn export_windsurf_accounts(account_ids: Vec<String>) -> Result<String, String> {
-    windsurf_account::export_accounts(&account_ids)
+pub async fn export_windsurf_accounts(
+    account_ids: Vec<String>,
+    include_report: Option<bool>,
+) -> Result<crate::modules::account_export::Response, String> {
+    tokio::task::spawn_blocking(move || {
+        windsurf_account::export_accounts(&account_ids)?.response(include_report.unwrap_or(false))
+    })
+    .await
+    .map_err(|error| error.to_string())?
 }
 
 #[tauri::command]
@@ -156,13 +167,14 @@ pub async fn refresh_all_windsurf_tokens(app: AppHandle) -> Result<i32, String> 
 pub async fn add_windsurf_account_with_devin_code(
     app: AppHandle,
     code: String,
-) -> Result<(), String> {
+) -> Result<String, String> {
     let payload = windsurf_oauth::build_payload_from_devin_code(&code).await?;
-    tauri::async_runtime::spawn_blocking(move || windsurf_account::upsert_account(payload))
-        .await
-        .map_err(|error| error.to_string())??;
+    let account =
+        tauri::async_runtime::spawn_blocking(move || windsurf_account::upsert_account(payload))
+            .await
+            .map_err(|error| error.to_string())??;
     let _ = crate::modules::tray::update_tray_menu(&app);
-    Ok(())
+    Ok(account.id)
 }
 
 #[tauri::command]
@@ -312,6 +324,7 @@ pub(crate) async fn switch_windsurf(
         account.github_email.as_deref().unwrap_or("-")
     ));
 
+    let launch = crate::modules::platform_account_proxy::PreparedLaunch::prepare("windsurf", Some(&account_id)).await?;
     if let Err(e) = crate::modules::windsurf_instance::update_default_settings(
         Some(Some(account_id.clone())),
         None,
@@ -323,9 +336,7 @@ pub(crate) async fn switch_windsurf(
         logger::log_warn(&format!("更新 Windsurf 默认实例绑定账号失败: {}", e));
     }
 
-    let launch_warning = match crate::commands::windsurf_instance::windsurf_start_instance(
-        "__default__".to_string(),
-    )
+    let launch_warning = match crate::commands::windsurf_instance::start_prepared_instance("__default__".to_string(), Some(launch))
     .await
     {
         Ok(_) => None,
@@ -344,7 +355,6 @@ pub(crate) async fn switch_windsurf(
             }
         }
     };
-
 
     crate::modules::provider_current_state::set_current_account_id(
         "windsurf",

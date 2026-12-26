@@ -34,6 +34,56 @@ pub(super) fn add_compaction_trigger(body: &mut Value) -> Result<(), ServiceErro
     Ok(())
 }
 
+/// A standalone compact response is a *window*, not just its encrypted item.
+/// Its prefix can carry the only tool declarations, instructions, user messages,
+/// or settings. An inline trigger need not carry those tools in its ciphertext.
+/// Never infer redundancy from a marker alone. Only collapse an exact duplicate
+/// of the entire leading window with the very same identified checkpoint.
+pub(super) fn trim_redundant_compacted_history(body: &mut Value) -> bool {
+    if ["previous_response_id", "conversation", "conversation_id"]
+        .iter()
+        .any(|key| body.get(key).is_some_and(|v| !v.is_null()))
+    {
+        return false;
+    }
+    let Some(items) = body.get_mut("input").and_then(Value::as_array_mut) else {
+        return false;
+    };
+    let Some(index) = items.iter().position(|item| item["type"] == "compaction") else {
+        return false;
+    };
+    let window = index + 1;
+    // Older checkpoints omit status. Identical partial checkpoints are still incomplete.
+    let marker = &items[index];
+    if window > (items.len() - 1) / 2
+        || marker.get("status").is_some_and(|status| status != "completed")
+        || !["id", "encrypted_content"].iter().all(|key| {
+            marker[*key].as_str().is_some_and(|s| !s.trim().is_empty())
+        })
+        || items[window + index] != *marker
+        || items[..window] != items[window..2 * window]
+    {
+        return false;
+    }
+    // No partial conversations, unrecognised extensions, or in-flight tool
+    // pairs. A newer invocation may refer to any of the original item IDs.
+    let ordinary = |item: &Value| match item["type"].as_str() {
+        Some("message") | None => matches!(item["role"].as_str(),
+            Some("user" | "developer" | "system" | "assistant")),
+        Some("additional_tools" | "configuration_update") => true,
+        _ => false,
+    };
+    let tail = &items[2 * window..];
+    if !items[..index].iter().all(ordinary)
+        || !tail.iter().all(ordinary)
+        || !tail.iter().any(|item| item["role"] == "user")
+    {
+        return false;
+    }
+    items.drain(..window);
+    true
+}
+
 pub(super) fn adapt_compaction_response(response: &mut Value) -> Result<(), ServiceError> {
     if !response["output"].as_array().is_some_and(|items| {
         items.iter().any(|item| {
@@ -211,7 +261,10 @@ fn normalize_inner(
                 }
             }
         }
-        normalize_builtin_tools(body);
+        let lite_filters_web_search =
+            (headers.contains_key(LITE_HEADER) || lite::metadata_enabled(body))
+                && !lite::uses_image(body);
+        normalize_builtin_tools(body, !lite_filters_web_search);
     }
     calls::normalize(body);
     super::responses_tool_history::strip_legacy_codex_item_ids(body);
@@ -263,8 +316,8 @@ fn normalize_inner(
     Ok(())
 }
 
-fn normalize_builtin_tools(body: &mut Value) {
-    fn tool(tool: &mut Value) {
+fn normalize_builtin_tools(body: &mut Value, replace_standalone_web_run: bool) {
+    fn normalize_preview_type(tool: &mut Value) {
         if matches!(
             tool["type"].as_str(),
             Some("web_search_preview" | "web_search_preview_2025_03_11")
@@ -272,17 +325,328 @@ fn normalize_builtin_tools(body: &mut Value) {
             tool["type"] = json!("web_search");
         }
     }
+    fn is_standalone_web_run_choice(tool: &Value) -> bool {
+        if tool["type"].as_str() != Some("function") {
+            return false;
+        }
+        let name = tool["name"].as_str().map(str::trim);
+        let namespace = tool["namespace"].as_str().map(str::trim);
+        name == Some("web.run") || (namespace == Some("web") && name == Some("run"))
+    }
+    fn normalize_choice_entry(entry: &mut Value, replace_standalone_web_run: bool) {
+        normalize_preview_type(entry);
+        if replace_standalone_web_run && is_standalone_web_run_choice(entry) {
+            *entry = json!({"type": "web_search"});
+        }
+    }
     if let Some(tools) = body.get_mut("tools").and_then(Value::as_array_mut) {
-        for entry in tools {
-            tool(entry);
+        for entry in tools.iter_mut() {
+            normalize_preview_type(entry);
+        }
+        if replace_standalone_web_run {
+            let mut has_web_search = tools.iter().any(|entry| entry["type"] == "web_search");
+            let mut normalized = Vec::with_capacity(tools.len());
+            let mut add_web_search = false;
+            for mut entry in std::mem::take(tools) {
+                if entry["type"] == "function"
+                    && entry["name"].as_str().map(str::trim) == Some("web.run")
+                {
+                    if !has_web_search {
+                        normalized.push(json!({"type": "web_search"}));
+                        has_web_search = true;
+                    }
+                    continue;
+                }
+                if entry["type"] == "namespace"
+                    && entry["name"].as_str().map(str::trim) == Some("web")
+                {
+                    if let Some(children) = entry.get_mut("tools").and_then(Value::as_array_mut) {
+                        let before = children.len();
+                        children.retain(|child| {
+                            !(child["type"] == "function"
+                                && child["name"].as_str().map(str::trim) == Some("run"))
+                        });
+                        if children.len() != before {
+                            if children.is_empty() {
+                                if !has_web_search {
+                                    normalized.push(json!({"type": "web_search"}));
+                                    has_web_search = true;
+                                }
+                                continue;
+                            }
+                            add_web_search = !has_web_search;
+                        }
+                    }
+                }
+                normalized.push(entry);
+            }
+            if add_web_search && !has_web_search {
+                normalized.push(json!({"type": "web_search"}));
+            }
+            *tools = normalized;
         }
     }
     if let Some(choice) = body.get_mut("tool_choice") {
-        tool(choice);
+        normalize_choice_entry(choice, replace_standalone_web_run);
         if let Some(tools) = choice.get_mut("tools").and_then(Value::as_array_mut) {
             for entry in tools {
-                tool(entry);
+                normalize_choice_entry(entry, replace_standalone_web_run);
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod compact_history_tests {
+    use super::*;
+
+    #[test]
+    fn retains_unique_history_before_a_fresh_user_turn() {
+        let mut body = json!({"input":[
+            {"type":"message","role":"user","content":"old"},
+            {"type":"compaction","encrypted_content":"cipher"},
+            {"type":"message","role":"user","content":"new"}
+        ]});
+        let original = body.clone();
+        assert!(!trim_redundant_compacted_history(&mut body));
+        assert_eq!(body, original);
+    }
+
+    #[test]
+    fn preserves_compaction_window_with_inline_tools_and_instructions() {
+        let mut body = json!({"input":[
+            {"type":"message","role":"system","content":"system policy"},
+            {"type":"message","role":"developer","content":"current instructions"},
+            {"type":"additional_tools","role":"developer","tools":[
+                {"type":"function","name":"inspect_file","parameters":{"type":"object"}}
+            ]},
+            {"type":"message","role":"user","content":"original constraints"},
+            {"type":"configuration_update","reasoning":{"effort":"max"}},
+            {"type":"function_call","name":"inspect_file","arguments":"{}","call_id":"probe"},
+            {"type":"function_call_output","call_id":"probe","output":"already checked"},
+            {"type":"compaction","id":"cmp_1","encrypted_content":"opaque-state"},
+            {"type":"message","role":"user","content":"continue"}
+        ]});
+        let original = body.clone();
+        assert!(!trim_redundant_compacted_history(&mut body));
+        assert_eq!(body, original);
+    }
+
+    #[test]
+    fn keeps_terminal_or_unavailable_compaction() {
+        for input in [
+            json!([{ "type":"message","role":"user","content":"old" }, { "type":"compaction","encrypted_content":"cipher" }]),
+            json!([{ "type":"message","role":"user","content":"old" }, { "type":"compaction","encrypted_content":"" }, { "type":"message","role":"user","content":"new" }]),
+        ] {
+            let mut body = json!({"input":input.clone()});
+            assert!(!trim_redundant_compacted_history(&mut body));
+            assert_eq!(body["input"], input);
+        }
+    }
+
+    fn duplicated_window() -> Value {
+        let mut items = vec![
+            json!({"type":"message","role":"developer","content":"preserve instructions"}),
+            json!({"type":"additional_tools","tools":[{"type":"function","name":"probe"}]}),
+            json!({"type":"message","role":"user","content":"save the complete track"}),
+            json!({"type":"compaction","id":"cmp_a","encrypted_content":"opaque"}),
+        ];
+        items.extend_from_within(..);
+        items.push(json!({"type":"configuration_update","reasoning":{"effort":"max"}}));
+        items.push(json!({"role":"user","content":"continue"}));
+        json!({"input":items, "tools":[{"type":"web_search"}], "instructions":"keep this"})
+    }
+
+    #[test]
+    fn only_an_exact_repeated_window_is_collapsed_once() {
+        for status in [None, Some("completed")] {
+            let mut body = duplicated_window();
+            if let Some(status) = status {
+                for i in [3, 7] {
+                    body["input"][i]["status"] = json!(status);
+                }
+            }
+            let mut expected = body.clone();
+            expected["input"].as_array_mut().unwrap().drain(..4);
+            assert!(trim_redundant_compacted_history(&mut body));
+            assert_eq!(body, expected);
+            assert!(!trim_redundant_compacted_history(&mut body));
+            assert_eq!(body, expected);
+        }
+    }
+
+    #[test]
+    fn identical_unfinished_checkpoints_do_not_replace_history() {
+        for status in [json!("in_progress"), json!("failed"), json!("incomplete"), Value::Null] {
+            let mut body = duplicated_window();
+            for i in [3, 7] {
+                body["input"][i]["status"] = status.clone();
+            }
+            let original = body.clone();
+            assert!(!trim_redundant_compacted_history(&mut body), "{status}");
+            assert_eq!(body, original);
+        }
+    }
+
+    #[test]
+    fn does_not_trim_pending_tool_receipt() {
+        for kind in [
+            "function_call_output", "computer_call_output", "custom_tool_call_output",
+            "tool_call_output", "mcp_tool_call_output", "tool_search_output",
+        ] {
+            let mut body = duplicated_window();
+            body["input"][8] = json!({"type":kind, "call_id":"call_1", "output":"done"});
+            let original = body.clone();
+            assert!(!trim_redundant_compacted_history(&mut body), "{kind}");
+            assert_eq!(body, original);
+        }
+    }
+
+    #[test]
+    fn incomplete_latest_compaction_does_not_fall_back_to_an_older_marker() {
+        let mut body = duplicated_window();
+        body["input"][8] = json!({
+            "type":"compaction", "id":"cmp_b", "status":"incomplete", "encrypted_content":"partial"
+        });
+        let original = body.clone();
+        assert!(!trim_redundant_compacted_history(&mut body));
+        assert_eq!(body, original);
+    }
+
+    #[test]
+    fn ambiguous_anchored_or_inflight_history_is_preserved() {
+        for variant in 0..12 {
+            let mut body = duplicated_window();
+            match variant {
+                0 => body["previous_response_id"] = json!("resp_parent"),
+                1 => body["conversation_id"] = json!("conv_owner"),
+                2 => body["conversation"] = json!({"id":"conv_owner"}),
+                3 => body["input"][7]["id"] = json!("cmp_b"),
+                4 => body["input"][7]["encrypted_content"] = json!("new-state"),
+                5 => body["input"][5]["tools"][0]["name"] = json!("different"),
+                6 => body["input"][4]["content"] = json!("new instructions"),
+                7 => body["input"][9] = json!({"type":"function_call_output","call_id":"pending","output":"ok"}),
+                8 => body["input"][8] = json!({"type":"context_compaction","encrypted_content":"next"}),
+                9 => for i in [3, 7] { body["input"][i]["id"] = Value::Null; },
+                10 => for i in [3, 7] { body["input"][i]["encrypted_content"] = json!(" "); },
+                _ => for i in [0, 4] { body["input"][i] = json!({"type":"unknown_extension"}); },
+            }
+            let original = body.clone();
+            assert!(!trim_redundant_compacted_history(&mut body), "{variant}");
+            assert_eq!(body, original, "{variant}");
+        }
+    }
+
+    #[test]
+    fn chatgpt_route_normalizes_standalone_web_run_to_native_web_search() {
+        let mut headers = HeaderMap::new();
+        let mut chatgpt_body = json!({
+            "model": "gpt-6.3-astra",
+            "input": [{"type": "message", "role": "user", "content": "hi"}],
+            "tools": [
+                {"type": "function", "name": "exec_command", "parameters": {"type": "object"}},
+                {
+                    "type": "namespace",
+                    "name": "web",
+                    "description": "Tools in the web namespace.",
+                    "tools": [
+                        {"type": "function", "name": "run", "parameters": {"type": "object"}}
+                    ]
+                }
+            ],
+            "tool_choice": {"type": "function", "namespace": "web", "name": "run"}
+        });
+        let mut third_party_body = chatgpt_body.clone();
+
+        normalize(&mut headers, &mut chatgpt_body, true, false).unwrap();
+        assert_eq!(
+            chatgpt_body["tools"],
+            json!([
+                {"type": "function", "name": "exec_command", "parameters": {"type": "object"}},
+                {"type": "web_search"}
+            ])
+        );
+        assert_eq!(chatgpt_body["tool_choice"], json!({"type": "web_search"}));
+
+        normalize(&mut headers, &mut third_party_body, false, false).unwrap();
+        assert_eq!(third_party_body["tools"][1]["type"], "namespace");
+        assert_eq!(third_party_body["tools"][1]["name"], "web");
+        assert_eq!(third_party_body["tools"][1]["tools"][0]["name"], "run");
+    }
+
+    #[test]
+    fn standalone_web_run_normalization_deduplicates_and_preserves_sibling_tools() {
+        let mut dedup_body = json!({
+            "tools": [
+                {"type": "web_search"},
+                {"type": "function", "name": "web.run", "parameters": {"type": "object"}}
+            ],
+            "tool_choice": {
+                "type": "allowed_tools",
+                "mode": "auto",
+                "tools": [{"type": "function", "name": "web.run"}]
+            }
+        });
+        normalize_builtin_tools(&mut dedup_body, true);
+        assert_eq!(dedup_body["tools"], json!([{"type": "web_search"}]));
+        assert_eq!(
+            dedup_body["tool_choice"]["tools"],
+            json!([{"type": "web_search"}])
+        );
+
+        let mut sibling_body = json!({
+            "tools": [
+                {
+                    "type": "namespace",
+                    "name": "web",
+                    "tools": [
+                        {"type": "function", "name": "run", "parameters": {"type": "object"}},
+                        {"type": "function", "name": "fetch", "parameters": {"type": "object"}}
+                    ]
+                }
+            ]
+        });
+        normalize_builtin_tools(&mut sibling_body, true);
+        assert_eq!(
+            sibling_body["tools"],
+            json!([
+                {
+                    "type": "namespace",
+                    "name": "web",
+                    "tools": [
+                        {"type": "function", "name": "fetch", "parameters": {"type": "object"}}
+                    ]
+                },
+                {"type": "web_search"}
+            ])
+        );
+    }
+
+    #[test]
+    fn chatgpt_responses_lite_preserves_standalone_web_run() {
+        let mut headers = HeaderMap::new();
+        headers.insert(LITE_HEADER, axum::http::HeaderValue::from_static("true"));
+        let mut lite_body = json!({
+            "model": "gpt-6.3-astra",
+            "input": [{"type": "message", "role": "user", "content": "hi"}],
+            "tools": [
+                {
+                    "type": "namespace",
+                    "name": "web",
+                    "tools": [
+                        {"type": "function", "name": "run", "parameters": {"type": "object"}}
+                    ]
+                }
+            ],
+            "tool_choice": {"type": "function", "namespace": "web", "name": "run"}
+        });
+        normalize(&mut headers, &mut lite_body, true, false).unwrap();
+        assert_eq!(lite_body["tools"][0]["type"], "namespace");
+        assert_eq!(lite_body["tools"][0]["name"], "web");
+        assert_eq!(lite_body["tools"][0]["tools"][0]["name"], "run");
+        assert_eq!(
+            lite_body["tool_choice"],
+            json!({"type": "function", "namespace": "web", "name": "run"})
+        );
     }
 }

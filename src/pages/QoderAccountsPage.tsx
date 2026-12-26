@@ -1,3 +1,6 @@
+import { guideAdded, guideUsed } from '../components/account-guide/model';
+import { AccountGuide, EmptyGuide } from '../components/account-guide/AccountGuide';
+import { AccountCard } from '../components/platform/AccountAppearance';
 import { ExternalAuthorizationAction } from '../components/authorization/ExternalAuthorizationAction';
 import { AccountOverviewToolbar } from '../components/AccountOverviewToolbar';
 import { ProviderAccountProxyButton } from '../components/codex/ProviderAccountProxyButton';
@@ -71,11 +74,11 @@ import {
   type QoderClient,
 } from '../utils/qoderRegion';
 import { formatQoderError, isQoderInitializationRequired } from '../utils/qoderErrors';
+import { getQoderPlanPresentation } from '../presentation/providerPlanBadge';
 import {
   QoderAccount,
   getQoderAccountDisplayEmail,
   getQoderPlanBadge,
-  resolveQoderPlanBadgeClass,
   getQoderSubscriptionInfo,
   getQoderUsage,
   hasQoderQuotaData,
@@ -139,8 +142,6 @@ type QoderQuotaDisplayItem = {
 };
 
 type QoderQuotaDisplay = {
-  planTag: string;
-  planClass: string;
   items: QoderQuotaDisplayItem[];
   resetText: string | null;
 };
@@ -481,8 +482,9 @@ export function QoderAccountsPage({ region = 'global' }: { region?: QoderRegion 
     };
   }, [syncPrivacyMode]);
 
+  const [guideLoaded, setGuideLoaded] = useState(false);
   useEffect(() => {
-    void fetchAccounts();
+    void fetchAccounts().then(() => setGuideLoaded(true));
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
@@ -638,8 +640,8 @@ export function QoderAccountsPage({ region = 'global' }: { region?: QoderRegion 
   // leave the other one behind: filter once, so the refresh count and the list
   // that renders can never disagree.
   const regionAccounts = useMemo(
-    () => accounts.filter((account) => getQoderRegion(account) === region),
-    [accounts, region],
+    () => accounts.filter((account) => getQoderRegion(account) === region).sort(compareAccountsBySort),
+    [accounts, region, compareAccountsBySort],
   );
 
   const filteredAccounts = useMemo(() => {
@@ -674,9 +676,8 @@ export function QoderAccountsPage({ region = 'global' }: { region?: QoderRegion 
       result = grouping.filterAccountsByGroup(result);
     }
 
-    result.sort(compareAccountsBySort);
     return result;
-  }, [regionAccounts, compareAccountsBySort, filterTypes, grouping, isAbnormalAccount, searchQuery, tagFilter]);
+  }, [regionAccounts, filterTypes, grouping, isAbnormalAccount, searchQuery, tagFilter]);
 
   const groupedAccounts = useMemo(() => {
     if (!groupByTag) return [] as Array<[string, QoderAccount[]]>;
@@ -809,6 +810,7 @@ export function QoderAccountsPage({ region = 'global' }: { region?: QoderRegion 
         await qoderService.injectQoderNative(id, client, options);
         void globalStore.fetchAccounts();
       }
+      guideUsed(platformId, id);
       setMessage({
         text: options.launch
           ? t('accounts.switchSuccess', '切换成功')
@@ -941,15 +943,17 @@ export function QoderAccountsPage({ region = 'global' }: { region?: QoderRegion 
     setAddMessage(null);
     setImportNeedsOpen(false);
     try {
+      let imported: QoderAccount[];
       if (importClient === 'ide') {
         if (region === 'cn') throw new Error(t('qoder.cn.nativeOnly', '国内账号请选择桌面端或 CLI。'));
-        await service.importQoderFromLocal();
+        imported = await service.importQoderFromLocal();
       } else {
-        await service.importQoderNative(region, importClient);
+        imported = await service.importQoderNative(region, importClient);
       }
       await store.fetchAccounts();
       await new Promise((resolve) => setTimeout(resolve, 180));
       await store.fetchAccounts();
+      guideAdded(platformId, imported, true);
       setAddStatus('success');
       setAddMessage(
         region === 'cn'
@@ -986,8 +990,9 @@ export function QoderAccountsPage({ region = 'global' }: { region?: QoderRegion 
       setAddMessage(null);
       try {
         const content = await file.text();
-        await service.importQoderFromJson(content, region);
+        const imported = await service.importQoderFromJson(content, region);
         await store.fetchAccounts();
+        guideAdded(platformId, imported, true);
         setAddStatus('success');
         setAddMessage(t('accounts.importJsonSuccess', 'JSON 导入成功'));
       } catch (error) {
@@ -1011,6 +1016,7 @@ export function QoderAccountsPage({ region = 'global' }: { region?: QoderRegion 
     try {
       const imported = await service.importQoderFromJson(payload, region);
       await store.fetchAccounts();
+      guideAdded(platformId, imported, true);
       setAddStatus('success');
       setAddMessage(
         t('common.shared.token.importSuccessMsg', '成功导入 {{count}} 个账号', {
@@ -1094,6 +1100,7 @@ export function QoderAccountsPage({ region = 'global' }: { region?: QoderRegion 
               return;
             }
 
+            guideAdded(platformId, completedAccount);
             setAddStatus('success');
             setAddMessage(t('common.shared.oauth.success', '授权成功'));
             setOauthError(null);
@@ -1414,8 +1421,6 @@ export function QoderAccountsPage({ region = 'global' }: { region?: QoderRegion 
       };
 
       return {
-        planTag: subscription.planTag,
-        planClass: resolveQoderPlanBadgeClass(subscription.planTag),
         items: [
           buildQuotaItem(
             'included',
@@ -1515,8 +1520,7 @@ export function QoderAccountsPage({ region = 'global' }: { region?: QoderRegion 
         const accountTags = (account.tags || []).map((tag) => tag.trim()).filter(Boolean);
         const visibleTags = accountTags.slice(0, 2);
         const moreTagCount = Math.max(0, accountTags.length - visibleTags.length);
-        const plan = getQoderPlanBadge(account);
-        const planClass = resolveQoderPlanBadgeClass(plan);
+        const { label: plan, className: planClass } = getQoderPlanPresentation(account);
         const updatedText = resolveUpdatedText(account);
         const createdAtText = formatDateTime(account.created_at);
         const isRefreshing = refreshing === account.id;
@@ -1526,7 +1530,7 @@ export function QoderAccountsPage({ region = 'global' }: { region?: QoderRegion 
         const needsReauthorization = quotaError === 'QODER_REAUTH_REQUIRED';
 
         return (
-          <div
+          <AccountCard
             key={groupKey ? `${groupKey}-${account.id}` : account.id}
             className={`ghcp-account-card ${isCurrent ? 'current' : ''} ${isSelected ? 'selected' : ''}`}
           >
@@ -1547,7 +1551,7 @@ export function QoderAccountsPage({ region = 'global' }: { region?: QoderRegion 
                   {needsReauthorization ? t('common.reauthorize') : t('common.shared.quota.queryFailed', '配额查询失败')}
                 </span>
               )}
-              <span className={`tier-badge ${planClass} raw-value`}>{plan}</span>
+              <span className={`tier-badge ${planClass} raw-value`} title={plan}>{plan}</span>
               {isCurrent && <span className="current-tag">{t('accounts.status.current', '当前')}</span>}
             </div>
             {platformId === 'qoder' && (
@@ -1580,7 +1584,7 @@ export function QoderAccountsPage({ region = 'global' }: { region?: QoderRegion 
               <div className="card-actions">
                 <button
                   className="card-action-btn success"
-                  onClick={() => void handleSwitch(account.id)}
+                  data-guide-use={account.id} onClick={() => void handleSwitch(account.id)}
                   title={t('dashboard.switch', '切换')}
                   disabled={isInjecting || deleting}
                 >
@@ -1620,7 +1624,7 @@ export function QoderAccountsPage({ region = 'global' }: { region?: QoderRegion 
                 </button>
               </div>
             </div>
-          </div>
+          </AccountCard>
         );
       }),
     [
@@ -1646,8 +1650,7 @@ export function QoderAccountsPage({ region = 'global' }: { region?: QoderRegion 
   const renderListRows = useCallback(
     (items: QoderAccount[], groupKey?: string) =>
       items.map((account) => {
-        const plan = getQoderPlanBadge(account);
-        const planClass = resolveQoderPlanBadgeClass(plan);
+        const { label: plan, className: planClass } = getQoderPlanPresentation(account);
         const quota = hasQoderQuotaData(account) ? resolveQuotaDisplay(account) : null;
         const isCurrent = currentAccountId === account.id;
         const isSelected = selected.has(account.id);
@@ -1696,7 +1699,7 @@ export function QoderAccountsPage({ region = 'global' }: { region?: QoderRegion 
             </td>
             <td>{maskAccountText(account.user_id || '--')}</td>
             <td>
-              <span className={`tier-badge raw-value ${planClass}`}>{plan}</span>
+              <span className={`tier-badge raw-value ${planClass}`} title={plan}>{plan}</span>
             </td>
             <td>
               <div className="qoder-table-quota">
@@ -1737,7 +1740,7 @@ export function QoderAccountsPage({ region = 'global' }: { region?: QoderRegion 
               <div className="action-buttons">
                 <button
                   className="action-btn success"
-                  onClick={() => void handleSwitch(account.id)}
+                  data-guide-use={account.id} onClick={() => void handleSwitch(account.id)}
                   title={t('dashboard.switch', '切换')}
                   disabled={isInjecting || deleting}
                 >
@@ -1889,7 +1892,7 @@ export function QoderAccountsPage({ region = 'global' }: { region?: QoderRegion 
       <PlatformOverviewTabsHeader platform={platformId} active={activeTab} onTabChange={setActiveTab} tabs={region === 'cn' ? ['overview'] : undefined} />
 
       {activeTab === 'instances' ? (
-        region === 'global' ? <QoderInstancesContent accountsForSelect={filteredAccounts} /> : <div className="ghcp-flow-notice">{t('qoder.cn.instancesUnsupported', '国内版桌面端与 CLI 支持默认客户端账号切换，当前暂不支持应用多开。')}</div>
+        region === 'global' ? <QoderInstancesContent accountsForSelect={regionAccounts} /> : <div className="ghcp-flow-notice">{t('qoder.cn.instancesUnsupported', '国内版桌面端与 CLI 支持默认客户端账号切换，当前暂不支持应用多开。')}</div>
       ) : (
         <>
           <div className={`ghcp-flow-notice ${isFlowNoticeCollapsed ? 'collapsed' : ''}`} role="note" aria-live="polite">
@@ -2081,13 +2084,16 @@ export function QoderAccountsPage({ region = 'global' }: { region?: QoderRegion 
               </ResponsiveDisclosure>
             </div>
             <div className="toolbar-right">
-              <button
+              <button data-guide-add
                 className="btn btn-primary icon-only"
                 onClick={() => openAddModal('oauth')}
                 title={t('common.shared.addAccount')}
               >
                 <Plus size={14} />
               </button>
+              <AccountGuide platform={platformId} ready={guideLoaded && !loading && !store.error}
+                accounts={accounts} currentId={currentAccountId} items={filteredAccounts} pagination={pagination}
+                open={showAddModal} close={() => setShowAddModal(false)} busy={addStatus === 'loading'} />
               <button
                 className="btn btn-secondary icon-only"
                 onClick={() => void handleRefreshAll()}
@@ -2184,6 +2190,7 @@ export function QoderAccountsPage({ region = 'global' }: { region?: QoderRegion 
                 <Plus size={16} />
                 {t('common.shared.addAccount')}
               </button>
+              <EmptyGuide platform={platformId} />
             </div>
           ) : filteredAccounts.length === 0 ? (
             <div className="empty-state">
@@ -2221,7 +2228,7 @@ export function QoderAccountsPage({ region = 'global' }: { region?: QoderRegion 
                 <X />
               </button>
             </div>
-            <div className="modal-tabs">
+            <div data-guide-methods className="modal-tabs">
               <button
                 className={`modal-tab ${addTab === 'oauth' ? 'active' : ''}`}
                 onClick={() => openAddModal('oauth')}
@@ -2473,6 +2480,7 @@ export function QoderAccountsPage({ region = 'global' }: { region?: QoderRegion 
       )}
 
       <ExportJsonModal
+        batch={exportModal.batch}
         isOpen={exportModal.showModal}
         title={t('accounts.exportModal.title', '导出 JSON')}
         jsonContent={exportModal.jsonContent}

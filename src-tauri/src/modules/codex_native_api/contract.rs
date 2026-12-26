@@ -9,6 +9,33 @@ pub use super::multi_agent_compat::{ModelProfile, Options as MultiAgentOptions};
 
 pub(crate) const MIXED_MODEL_ROUTING_CALLER_ID: &str = "mixed_model_routing";
 
+/// Maximum time that the native gateway may keep a request alive while every
+/// eligible account is cooling after a real 429. The normal retry setting is
+/// intentionally short for generic failures. Rate-limit recovery needs a
+/// separate bounded window so long-running conversations do not immediately
+/// surface a terminal 429 when the next account will become usable shortly.
+pub(crate) const MAX_RECOVERABLE_RATE_LIMIT_WAIT: Duration = Duration::from_secs(5 * 60);
+
+/// Return the bounded wait used by a cooldown round. Only upstream 429s get
+/// the extended window. Other status codes retain the configured retry cap.
+pub(crate) fn recoverable_cooldown_wait_limit(configured: Duration, status: u16) -> Duration {
+    if status == 429 {
+        recoverable_route_cooldown_wait_limit(configured)
+    } else {
+        configured
+    }
+}
+
+/// Route selection uses typed cooldown errors before a request has a status
+/// code. Apply the same bounded window to those explicit account/quota states.
+pub(crate) fn recoverable_route_cooldown_wait_limit(configured: Duration) -> Duration {
+    if configured >= Duration::from_secs(10) {
+        configured.max(MAX_RECOVERABLE_RATE_LIMIT_WAIT)
+    } else {
+        configured
+    }
+}
+
 #[derive(Clone, Debug, Default)]
 pub struct MultiAgentPolicy {
     pub options: MultiAgentOptions,
@@ -142,6 +169,10 @@ impl ExecutionPolicy {
 
 #[derive(Clone)]
 pub struct Route {
+    /// An explicit Responses declaration belongs to this attempt only.
+    pub client_tool_search: Option<bool>,
+    /// Local observation only, never a routing instruction or a wire header.
+    pub session_affinity: Option<crate::models::codex_local_access::CodexSessionAffinity>,
     pub account_id: String,
     /// Credential namespace for continuation state; business membership remains account_id.
     pub continuity_account_id: Option<String>,
@@ -183,6 +214,7 @@ pub struct Route {
 #[derive(Clone, Debug, PartialEq)]
 pub enum RouteServiceTier {
     Default(String),
+    ApiServiceDefault(String),
     MemberOverride(crate::models::codex::CodexAppSpeed),
 }
 
@@ -335,6 +367,15 @@ impl ServiceError {
         self
     }
 
+    pub(crate) fn oauth_preparation_failed(&self) -> bool {
+        matches!(
+            (self.status, self.code),
+            (401, "reauthorization_required" | "credentials_unavailable")
+                | (503, "credential_refresh_failed")
+                | (504, "credential_refresh_timeout")
+        )
+    }
+
     pub(crate) fn account_binding_unavailable(&self) -> bool {
         (self.status == 409 && self.code == "account_binding_unavailable")
             || self.owner_quota.as_ref().is_some_and(|quota| quota.binding_unavailable)
@@ -397,14 +438,42 @@ pub struct OfficialFallbackFailure {
 /// An explicitly configured, single-source WorkBuddy native-delegate grant.
 /// Deliberately not Debug/Serialize: the credential is passed only to the private CLI bootstrap.
 pub struct WorkbuddyDelegateSelection {
+    pub image_generation: bool,
+    pub acp_tools: crate::models::codex_local_access::AcpToolCapabilities,
     pub route: Route,
     pub source_generation: String,
     pub access_token: String,
     pub domestic: bool,
     pub effort: String,
+    pub shared_model_catalog: bool,
+    pub antigravity_source: Option<crate::models::Account>,
 }
 
+/// Publishing the cursor and session preference is deferred until a candidate is accepted.
+pub type RouteCommit<'a> = BoxFuture<'a, Option<crate::models::codex_local_access::CodexSessionAffinity>>;
+
 pub trait Host: Send + Sync + 'static {
+    /// Only a confirmed pool removal retires a manual choice. A paused,
+    /// temporarily unavailable or incompatible member is still in the pool.
+    fn thread_choice_removed<'a>(
+        &'a self, _caller: &'a Caller, _account: &'a str,
+    ) -> BoxFuture<'a, Result<bool, ServiceError>> {
+        Box::pin(async { Ok(false) })
+    }
+
+    /// Local display policy. Account identifiers never become public text.
+    fn switch_notice<'a>(&'a self, _caller: &'a Caller, _from: &'a str,
+        _to: &'a str, _model: &'a str, reason: String) -> BoxFuture<'a, Option<String>> {
+        Box::pin(async move { Some(reason) })
+    }
+
+    /// Only native Cockpit listeners may accept a local profile grant. Profile
+    /// listeners additionally restrict the grant to their own Codex home.
+    fn permits_acp_profile(&self, _home: &std::path::Path) -> bool { false }
+
+    #[cfg(test)]
+    fn antigravity_fixture(&self) -> bool { false }
+
     /// Resolve an explicit native-delegate grant before generic routing, history
     /// rebuilding, account reselection or retry policy can run. None preserves
     /// the existing cloud/text and ordinary provider paths.
@@ -412,6 +481,10 @@ pub trait Host: Send + Sync + 'static {
         &'a self,
         _caller: &'a Caller,
         _public_model: &'a str,
+        _member: Option<&'a str>,
+        _member_required: bool,
+        _effort: Option<&'a str>,
+        _excluded_members: &'a [String],
     ) -> BoxFuture<'a, Result<Option<WorkbuddyDelegateSelection>, ServiceError>> {
         Box::pin(async { Ok(None) })
     }
@@ -627,6 +700,16 @@ pub trait Host: Send + Sync + 'static {
     ) -> BoxFuture<'a, Result<Option<Route>, ServiceError>> {
         Box::pin(async { Ok(None) })
     }
+    fn route_audio_candidate<'a>(
+        &'a self, caller: &'a Caller, request: RouteRequest,
+    ) -> BoxFuture<'a, Result<(Route, Option<RouteCommit<'a>>), ServiceError>> {
+        Box::pin(async move { self.route(caller, request).await.map(|route| (route, None)) })
+    }
+
+    /// Transient routing evidence only. This must never change authorization,
+    /// quota state, or routing of requests without audio.
+    fn note_astra_audio_rejection(&self, _caller: &Caller, _route: &Route) {}
+
     fn capability_fallback_decision<'a>(
         &'a self,
         _caller: &'a Caller,

@@ -4,7 +4,7 @@
  * 封装 CodeBuddy CN 和 WorkBuddy 页面的共享逻辑
  */
 
-import { useMemo, useCallback } from 'react';
+import { useMemo } from 'react';
 import type { CodebuddySuiteAccountBase } from '../types/codebuddy-suite';
 import { KNOWN_PLAN_FILTERS } from '../components/codebuddy-suite/CodebuddySuiteConfig';
 import { compareCurrentAccountFirst } from '../utils/currentAccountSort';
@@ -38,8 +38,9 @@ export interface UseCodebuddySuitePageOptions<TAccount extends CodebuddySuiteAcc
   searchQuery: string;
   filterTypes: string[];
   tagFilter: string[];
+  presorted?: boolean;
   sortDirection: 'asc' | 'desc';
-  getPlanBadge: (account: TAccount) => string;
+  getPlanBadge: (account: TAccount) => { label: string; className: string };
   getSearchText?: (account: TAccount) => string;
   isAbnormalAccount: (account: TAccount) => boolean;
   normalizeTag: (tag: string) => string;
@@ -56,8 +57,6 @@ export interface UseCodebuddySuitePageReturn<TAccount extends CodebuddySuiteAcco
   filteredAccounts: TAccount[];
   filteredIds: string[];
   groupedAccounts: Array<[string, TAccount[]]>;
-  resolvePlanKey: (account: TAccount) => string;
-  resolveTierBadgeClass: (plan: string) => string;
 }
 
 export function useCodebuddySuitePage<TAccount extends CodebuddySuiteAccountBase>(
@@ -69,6 +68,7 @@ export function useCodebuddySuitePage<TAccount extends CodebuddySuiteAccountBase
     searchQuery,
     filterTypes,
     tagFilter,
+    presorted,
     sortDirection,
     getPlanBadge,
     getSearchText,
@@ -79,30 +79,10 @@ export function useCodebuddySuitePage<TAccount extends CodebuddySuiteAccountBase
 
   const untaggedKey = '__untagged__';
 
-  const resolvePlanKey = useCallback(
-    (account: TAccount) => getPlanBadge(account),
-    [getPlanBadge]
-  );
-
-  const resolveTierBadgeClass = useCallback((plan: string) => {
-    switch (plan.toUpperCase()) {
-      case 'FREE':
-        return 'free';
-      case 'TRIAL':
-        return 'trial';
-      case 'PRO':
-        return 'pro';
-      case 'ENTERPRISE':
-        return 'enterprise';
-      default:
-        return 'unknown';
-    }
-  }, []);
-
   const tierSummary = useMemo(() => {
     const dynamicCounts = new Map<string, number>();
     accounts.forEach((account) => {
-      const tier = resolvePlanKey(account);
+      const tier = getPlanBadge(account).label;
       dynamicCounts.set(tier, (dynamicCounts.get(tier) ?? 0) + 1);
     });
     const extraKeys = Array.from(dynamicCounts.keys())
@@ -113,7 +93,7 @@ export function useCodebuddySuitePage<TAccount extends CodebuddySuiteAccountBase
       0,
     );
     return { all: accounts.length, validCount, dynamicCounts, extraKeys };
-  }, [accounts, isAbnormalAccount, resolvePlanKey]);
+  }, [accounts, isAbnormalAccount, getPlanBadge]);
 
   const filteredAccounts = useMemo(() => {
     let result = [...accounts];
@@ -137,7 +117,7 @@ export function useCodebuddySuitePage<TAccount extends CodebuddySuiteAccountBase
         result = result.filter((account) => !isAbnormalAccount(account));
       }
       if (selectedTypes.size > 0) {
-        result = result.filter((account) => selectedTypes.has(resolvePlanKey(account)));
+        result = result.filter((account) => selectedTypes.has(getPlanBadge(account).label));
       }
     }
     if (tagFilter.length > 0) {
@@ -146,6 +126,7 @@ export function useCodebuddySuitePage<TAccount extends CodebuddySuiteAccountBase
         (acc.tags || []).map(normalizeTag).some((tag) => selectedTags.has(tag))
       );
     }
+    if (presorted) return result;
     result.sort((a, b) => {
       const currentFirstDiff = compareCurrentAccountFirst(a.id, b.id, currentAccountId);
       if (currentFirstDiff !== 0) {
@@ -156,7 +137,7 @@ export function useCodebuddySuitePage<TAccount extends CodebuddySuiteAccountBase
       return sortDirection === 'desc' ? diff : -diff;
     });
     return result;
-  }, [accounts, currentAccountId, searchQuery, filterTypes, getSearchText, isAbnormalAccount, resolvePlanKey, tagFilter, normalizeTag, sortDirection]);
+  }, [accounts, currentAccountId, searchQuery, filterTypes, getSearchText, isAbnormalAccount, getPlanBadge, tagFilter, normalizeTag, sortDirection, presorted]);
 
   const filteredIds = useMemo(
     () => filteredAccounts.map((account) => account.id),
@@ -192,7 +173,5 @@ export function useCodebuddySuitePage<TAccount extends CodebuddySuiteAccountBase
     filteredAccounts,
     filteredIds,
     groupedAccounts,
-    resolvePlanKey,
-    resolveTierBadgeClass,
   };
 }

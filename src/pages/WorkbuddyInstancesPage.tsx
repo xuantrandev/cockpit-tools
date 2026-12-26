@@ -1,3 +1,4 @@
+import { workbuddyNeedsReauthorization } from '../utils/workbuddyAuth';
 import { useTranslation } from 'react-i18next';
 import { PlatformInstancesContent } from '../components/platform/PlatformInstancesContent';
 import { useWorkbuddyInstanceStore } from '../stores/useWorkbuddyInstanceStore';
@@ -5,9 +6,9 @@ import { useWorkbuddyAccountStore } from '../stores/useWorkbuddyAccountStore';
 import type { WorkbuddyAccount } from '../types/workbuddy';
 import {
   getWorkbuddyAccountDisplayEmail,
-  getWorkbuddyPlanBadge,
   getWorkbuddyUsage,
 } from '../types/workbuddy';
+import { getCodebuddySuitePlanBadge } from '../presentation/codebuddyPlanBadge';
 import { usePlatformRuntimeSupport } from '../hooks/usePlatformRuntimeSupport';
 import { DosageNotifyQuotaPreview } from '../components/platform/DosageNotifyQuotaPreview';
 
@@ -26,6 +27,9 @@ export function WorkbuddyInstancesContent({
   const isSupportedPlatform = usePlatformRuntimeSupport('desktop');
 
   const renderWorkbuddyQuotaPreview = (account: WorkbuddyAccount) => {
+    if (workbuddyNeedsReauthorization(account)) {
+      return <span className="quota-text critical">{t('common.shared.quota.authExpired')}</span>;
+    }
     const usage = getWorkbuddyUsage(account);
     return (
       <DosageNotifyQuotaPreview
@@ -46,11 +50,10 @@ export function WorkbuddyInstancesContent({
       fetchAccounts={fetchAccounts}
       renderAccountQuotaPreview={renderWorkbuddyQuotaPreview}
       renderAccountBadge={(account) => {
-        const planBadge = getWorkbuddyPlanBadge(account);
-        const normalizedClass = planBadge.toLowerCase();
-        return <span className={`tier-badge account-picker-plan ${normalizedClass}`}>{planBadge}</span>;
+        const badge = getCodebuddySuitePlanBadge('workbuddy', account);
+        return <span className={`tier-badge account-picker-plan ${badge.className}`} title={badge.label}>{badge.label}</span>;
       }}
-      getAccountSearchText={(account) => `${getWorkbuddyAccountDisplayEmail(account)} ${getWorkbuddyPlanBadge(account)}`}
+      getAccountSearchText={(account) => `${getWorkbuddyAccountDisplayEmail(account)} ${getCodebuddySuitePlanBadge('workbuddy', account).label}`}
       appType="workbuddy"
       isSupported={isSupportedPlatform}
       unsupportedTitleKey="common.shared.instances.unsupported.title"

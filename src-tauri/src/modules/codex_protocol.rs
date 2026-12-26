@@ -17,7 +17,7 @@ const CODEX_INPUT_ITEM_ID_LIMIT: usize = 64;
 /// （`run_auto_compact{reason=CompHashChanged}`），与当前 token 用量无关；
 /// 统一为最新官方值即可避免混合模型目录内切换模型被强制重建上下文。
 pub(crate) const CODEX_CLIENT_COMP_HASH: &str = "3000";
-const DEFAULT_CONTEXT_WINDOW: i64 = 272_000;
+pub(crate) const DEFAULT_CONTEXT_WINDOW: i64 = 272_000;
 /// 未知 / 自定义 Codex 模型的兜底上限。
 ///
 /// 兜底不再声明 1M 上限：1M 级上下文属于具体模型的真实能力值，只能来自模型目录或
@@ -43,7 +43,7 @@ pub(crate) fn derived_auto_compact_token_limit(context_window: i64) -> i64 {
 
 /// 为单个模型条目补齐压缩阈值：声明了 `context_window` 但缺少、非正或大于等于窗口的
 /// 压缩阈值时，按统一口径派生写入；合法的显式阈值保持原样。
-fn ensure_model_auto_compact_limit(object: &mut Map<String, Value>) -> bool {
+pub(crate) fn ensure_model_auto_compact_limit(object: &mut Map<String, Value>) -> bool {
     let Some(context_window) = object
         .get("context_window")
         .and_then(Value::as_i64)
@@ -616,9 +616,7 @@ fn filter_responses_lite_tools_in_object(object: &mut Map<String, Value>) -> boo
     changed
 }
 
-/// The hosted `tool_search` tool is a Codex-client capability. Third-party
-/// Responses APIs reject the tool type itself, so every declaration of it
-/// must be removed before the request reaches such an upstream.
+/// Used only when the selected Responses route cannot accept tool search.
 fn is_client_tool_search(tool: &Value) -> bool {
     tool.get("type")
         .and_then(Value::as_str)
@@ -861,17 +859,35 @@ pub(crate) fn known_codex_model_template(model_id: &str) -> Option<Value> {
     known.then_some(template)
 }
 
+pub(crate) fn routed_gpt_id(model_id: &str) -> Option<&str> {
+    let (namespace, upstream) = model_id.split_once('/')?;
+    (!namespace.is_empty() && upstream.starts_with("gpt-") && !upstream.contains('/'))
+        .then_some(upstream)
+}
+
+// A catalog may supply only model_messages (e.g. Astra). Keeping the
+// fallback's base_instructions as well would mix two different prompts.
+pub(crate) fn copy_instructions(object: &mut Map<String, Value>, template: &Value) {
+    for field in ["base_instructions", "model_messages"] {
+        if let Some(value) = template.get(field) {
+            object.insert(field.into(), value.clone());
+        } else {
+            object.remove(field);
+        }
+    }
+}
+
+pub(crate) fn apply_routed_gpt_instructions(object: &mut Map<String, Value>, model_id: &str) {
+    if let Some(template) = routed_gpt_id(model_id).and_then(known_codex_model_template) {
+        copy_instructions(object, &template);
+    }
+}
+
 fn inherit_routed_gpt_capabilities(object: &mut Map<String, Value>, model_id: &str) {
-    let Some((namespace, upstream)) = model_id.split_once('/') else {
+    let Some(template) = routed_gpt_id(model_id).and_then(known_codex_model_template) else {
         return;
     };
-    if namespace.is_empty() || !upstream.starts_with("gpt-") || upstream.contains('/') {
-        return;
-    }
-    let (template, known) = codex_client_model_template(upstream);
-    if !known {
-        return;
-    }
+    copy_instructions(object, &template);
     for field in [
         "supported_reasoning_levels",
         "default_reasoning_level",

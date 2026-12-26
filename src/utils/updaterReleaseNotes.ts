@@ -41,18 +41,6 @@ function getUpdaterReleaseHighlights(version: string, language: string): string 
   return language.toLowerCase().startsWith('zh') ? highlights.zh : highlights.en;
 }
 
-export function getUpdaterReleaseHighlightLines(
-  version: string,
-  language: string,
-): string[] {
-  const highlights = getUpdaterReleaseHighlights(version, language);
-  return highlights
-    .split('\n')
-    .map((line) => line.trim())
-    .filter((line) => line.startsWith('- '))
-    .map((line) => line.slice(2));
-}
-
 export function parseUpdaterReleaseNotes(notes?: string): ParsedUpdaterReleaseNotes {
   const normalized = normalizeNotes(notes);
   if (!normalized) {
@@ -122,7 +110,12 @@ function getStringFromRawJson(raw: Record<string, unknown>, key: string): string
 export function resolveUpdaterDownloadUrl(
   version: string,
   rawJson?: Record<string, unknown>,
+  windowsPortable = false,
 ): string {
+  if (windowsPortable) {
+    const tag = encodeURIComponent(version.trim().replace(/^v/, ''));
+    return `https://github.com/jlcodes99/cockpit-tools/releases/download/v${tag}/Cockpit.Tools_${tag}_x64-portable.zip`;
+  }
   const raw = rawJson ?? {};
   const preferredKeys = ['html_url', 'download_url', 'url', 'details_url'];
   for (const key of preferredKeys) {

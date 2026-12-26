@@ -1,28 +1,26 @@
+import { useModernAccounts } from './platform/AccountAppearance';
 import type { TFunction } from 'i18next';
 import type { AgQuotaDisplayItem } from '../presentation/platformAccountPresentation';
 import { formatResetTimeDisplay, getQuotaClass } from '../utils/account';
+import { useStaticCountdownNow } from '../hooks/useStaticCountdownNow';
+import { parseStaticCountdownTargetMs } from '../utils/staticCountdownClock';
 
 interface Props {
   items: AgQuotaDisplayItem[];
   modelItems?: AgQuotaDisplayItem[];
   isList?: boolean;
   isNeedsReauth?: boolean;
+  nowMs?: number;
+  quotaUnsupported?: boolean;
   t: TFunction;
 }
 
-const PAID_BUCKET_WINDOWS: ReadonlyArray<{ key: string; label: string }> = [
-  { key: 'gemini:5h', label: 'Gemini · 5h' },
-  { key: 'gemini:weekly', label: 'Gemini · Weekly' },
-  { key: 'claude:5h', label: 'Claude · 5h' },
-  { key: 'claude:weekly', label: 'Claude · Weekly' },
+const BUCKET_FAMILIES = [
+  { name: 'Gemini', short: 'gemini:5h', weekly: 'gemini:weekly' },
+  { name: 'Claude', short: 'claude:5h', weekly: 'claude:weekly' },
 ];
 
-const FREE_BUCKET_WINDOWS: ReadonlyArray<{ key: string; label: string }> = [
-  { key: 'gemini:weekly', label: 'Gemini · Weekly' },
-  { key: 'claude:weekly', label: 'Claude · Weekly' },
-];
-
-const BUCKET_KEYS = new Set(PAID_BUCKET_WINDOWS.map((window) => window.key));
+const BUCKET_KEYS = new Set(BUCKET_FAMILIES.flatMap(({ short, weekly }) => [short, weekly]));
 
 function compactResetText(fullReset: string): string {
   const idx = fullReset.indexOf(' (');
@@ -34,12 +32,23 @@ export function AntigravityQuotaSection({
   modelItems = [],
   isList = false,
   isNeedsReauth = false,
+  nowMs,
+  quotaUnsupported = false,
   t,
 }: Props) {
+  const modern = useModernAccounts();
+  const fallbackTargets = nowMs == null
+    ? [...items, ...modelItems].map((item) => parseStaticCountdownTargetMs(item.resetTime))
+    : [];
+  const fallbackNowMs = useStaticCountdownNow(fallbackTargets);
+  const effectiveNowMs = nowMs ?? fallbackNowMs;
   if (items.length === 0 && modelItems.length === 0) {
     return (
-      <div className="quota-empty" style={{ gridColumn: '1 / -1', textAlign: 'center' }}>
-        {t('overview.noQuotaData')}
+      <div
+        className={`quota-empty${quotaUnsupported ? ' quota-unsupported' : ''}`}
+        style={{ gridColumn: '1 / -1', textAlign: 'center' }}
+      >
+        {quotaUnsupported ? t('accounts.agyQuota.unsupported') : t('overview.noQuotaData')}
       </div>
     );
   }
@@ -48,12 +57,12 @@ export function AntigravityQuotaSection({
     key: string,
     label: string,
     item?: AgQuotaDisplayItem,
-    fullWidth = false,
+    { fullWidth, title = label }: { fullWidth?: boolean; title?: string } = {},
   ) => {
     const blockedReason = item?.blockedByWeekly ? t('common.shared.quota.weeklyLimitReached') : '';
     const percentage = item?.blockedByWeekly ? undefined : item?.percentage;
     const quotaClass = percentage == null ? 'neutral' : getQuotaClass(percentage);
-    const fullReset = blockedReason || (item?.resetTime ? formatResetTimeDisplay(item.resetTime, t) : '');
+    const fullReset = blockedReason || (item?.resetTime ? formatResetTimeDisplay(item.resetTime, t, effectiveNowMs) : '');
     const shortReset = blockedReason || (fullReset ? compactResetText(fullReset) : '');
 
     return (
@@ -61,7 +70,7 @@ export function AntigravityQuotaSection({
         key={key}
         className={`ag-quota-cell ${quotaClass}${fullWidth ? ' ag-quota-cell--full' : ''}`}
       >
-        <span className="ag-quota-cell-label" title={label}>
+        <span className="ag-quota-cell-label" title={title}>
           {label}
         </span>
         <div className="ag-quota-cell-meter">
@@ -91,20 +100,34 @@ export function AntigravityQuotaSection({
     );
   };
 
-  const bucketWindows = items.some((item) => item.key.endsWith(':5h'))
-    ? PAID_BUCKET_WINDOWS
-    : FREE_BUCKET_WINDOWS;
-  const presentFamilies = new Set(
-    items
-      .filter((item) => BUCKET_KEYS.has(item.key))
-      .map((item) => item.key.split(':')[0])
-      .filter(Boolean),
-  );
-  const targetWindows = bucketWindows.filter((window) =>
-    presentFamilies.has(window.key.split(':')[0]),
+  const hasShortWindow = items.some((item) => item.key.endsWith(':5h'));
+  const families = BUCKET_FAMILIES.filter(({ short, weekly }) =>
+    items.some((item) => item.key === short || item.key === weekly),
   );
   const extraItems = items.filter((item) => !BUCKET_KEYS.has(item.key));
-  const totalCells = targetWindows.length + extraItems.length;
+  const totalCells = families.length * (hasShortWindow ? 2 : 1) + extraItems.length;
+  const weeklyLabel = t('common.quota.weeklyWindow', 'Weekly');
+
+  // Keep each pair together in cards. Table cells and weekly-only plans stand alone.
+  const bucketRows = families.map(({ name, short, weekly }) => {
+    const shortItem = items.find((item) => item.key === short);
+    const weeklyItem = items.find((item) => item.key === weekly);
+    const shortTitle = `${name} · 5h`;
+    const weeklyTitle = `${name} · ${weeklyLabel}`;
+    if (!hasShortWindow) {
+      return renderCell(weekly, weeklyTitle, weeklyItem, { fullWidth: totalCells === 1 });
+    }
+    if (isList || !modern) {
+      return [renderCell(short, shortTitle, shortItem), renderCell(weekly, weeklyTitle, weeklyItem)];
+    }
+    return (
+      <div key={name} className="ag-quota-family" role="group" aria-label={name}>
+        <span className="ag-quota-family-name" data-family={name} aria-hidden="true">{name}</span>
+        {renderCell(short, '5h', shortItem, { title: shortTitle })}
+        {renderCell(weekly, weeklyLabel, weeklyItem, { title: weeklyTitle })}
+      </div>
+    );
+  });
 
   return (
     <>
@@ -123,20 +146,13 @@ export function AntigravityQuotaSection({
       )}
       {items.length > 0 && (
         <div className={`ag-quota-grid${isList ? ' ag-quota-grid--list' : ''}`}>
-          {targetWindows.map((window, idx) =>
-            renderCell(
-              window.key,
-              window.label,
-              items.find((item) => item.key === window.key),
-              extraItems.length === 0 && totalCells % 2 === 1 && idx === targetWindows.length - 1,
-            ),
-          )}
+          {bucketRows}
           {extraItems.map((item, idx) =>
             renderCell(
               item.key,
               item.label,
               item,
-              totalCells % 2 === 1 && idx === extraItems.length - 1,
+              { fullWidth: totalCells % 2 === 1 && idx === extraItems.length - 1 },
             ),
           )}
         </div>

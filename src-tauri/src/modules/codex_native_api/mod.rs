@@ -30,6 +30,7 @@ mod compat_http;
 mod compat_options;
 mod connection_error;
 pub mod contract;
+pub(crate) mod desktop_effort;
 pub mod continuity_bridge;
 pub mod diagnostics;
 mod deadline;
@@ -43,13 +44,28 @@ pub(crate) mod grok_thinking;
 mod grok_errors;
 mod grok_wire;
 mod http;
-mod workbuddy_acp;
+mod acp_completed_history;
 mod workbuddy_delegate;
+mod antigravity_acp;
+mod antigravity_session;
+pub(crate) mod acp_local_history;
+pub(crate) mod acp_activity;
+pub(crate) mod acp_runtime;
+mod acp_stream;
+mod acp_content;
+mod acp_usage;
+mod acp_handoff_usage;
+mod acp_recovery;
+mod acp_prompt;
+mod acp_updates;
 mod workbuddy_delegate_protocol;
 mod workbuddy_delegate_runtime;
 mod http_compression;
 pub mod identity;
 mod images;
+pub(crate) mod large_upload;
+#[cfg(test)]
+mod large_upload_http_tests;
 mod lifecycle;
 mod mapping;
 mod multi_agent_compat;
@@ -70,8 +86,10 @@ mod request_body;
 mod request_compat;
 mod encrypted_reasoning;
 mod request_metrics;
+mod reasoning_diagnostics;
 mod request_upload;
 mod response_wire;
+mod response_product;
 mod replay_wire;
 mod responses_custom_results;
 mod responses_host_results;
@@ -91,6 +109,8 @@ mod websocket;
 mod websocket_io;
 
 pub use server::{start, Handle, Options};
+pub(crate) use agent_communication::ProtectedCalls;
 pub(crate) use workbuddy_delegate::{
+    antigravity_delegate_catalog,
     workbuddy_delegate_catalog_for_model, workbuddy_delegate_catalog_for_source,
 };

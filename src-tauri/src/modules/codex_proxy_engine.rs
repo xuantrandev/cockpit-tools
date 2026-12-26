@@ -22,13 +22,15 @@ mod delay;
 mod native;
 #[path = "codex_proxy_engine_process.rs"]
 mod process;
+use super::codex_proxy_engine_errors::ProcessTrace;
 use super::codex_proxy_subscription_parser::native as native_profile;
 pub(crate) use delay::validate_delay_url;
 pub(crate) use native::{native_request, start_native_inspection};
 
 pub const ENGINE_VERSION: &str = "1.19.33";
 const START_TIMEOUT: Duration = Duration::from_secs(8);
-static CHILDREN: LazyLock<Mutex<HashMap<uuid::Uuid, Weak<Mutex<Child>>>>> =
+type ChildEntry = (Weak<Mutex<Child>>, Arc<ProcessTrace>);
+static CHILDREN: LazyLock<Mutex<HashMap<uuid::Uuid, ChildEntry>>> =
     LazyLock::new(|| Mutex::new(HashMap::new()));
 static SHUTTING_DOWN: AtomicBool = AtomicBool::new(false);
 
@@ -89,6 +91,7 @@ pub struct NodeTunnel {
     _dependencies: Vec<NodeTunnel>,
     error: Arc<AtomicU8>,
     error_readers: Vec<tokio::task::JoinHandle<()>>,
+    trace: Arc<ProcessTrace>,
     child: Arc<Mutex<Child>>,
     _process_lifetime: process::ProcessLifetime,
     id: uuid::Uuid,
@@ -452,10 +455,7 @@ impl NodeTunnel {
     }
 
     pub async fn stop(self) -> Result<(), String> {
-        super::logger::log_info(&format!(
-            "[ProxyEngine] stop_requested: tunnel_id={}, reason=explicit_stop",
-            self.id
-        ));
+        self.trace.stopping(&self.child, "explicit_stop");
         self.child
             .lock()
             .map_err(|_| "PROXY_ENGINE_STOP_FAILED")?
@@ -483,10 +483,7 @@ impl NodeTunnel {
 
 impl Drop for NodeTunnel {
     fn drop(&mut self) {
-        super::logger::log_info(&format!(
-            "[ProxyEngine] stop_requested: tunnel_id={}, reason=lease_drop",
-            self.id
-        ));
+        self.trace.stopping(&self.child, "lease_drop");
         for reader in self.error_readers.drain(..) {
             reader.abort();
         }
@@ -505,12 +502,10 @@ pub fn shutdown_all() {
         .lock()
         .unwrap_or_else(|poisoned| poisoned.into_inner())
         .iter()
-        .filter_map(|(id, child)| child.upgrade().map(|child| (*id, child)))
+        .filter_map(|(id, (child, trace))| child.upgrade().map(|child| (*id, child, trace.clone())))
         .collect::<Vec<_>>();
-    for (id, child) in children {
-        super::logger::log_info(&format!(
-            "[ProxyEngine] stop_requested: tunnel_id={id}, reason=host_shutdown"
-        ));
+    for (id, child, trace) in children {
+        trace.stopping(&child, "host_shutdown");
         request_child_stop(&child, id);
     }
 }
@@ -937,6 +932,93 @@ async fn start_with_binary_options(
     Ok(tunnel)
 }
 
+const MIXED_PORT_ATTEMPTS: usize = 64;
+
+fn mixed_port_candidate(attempt: usize) -> u16 {
+    if attempt == 0 {
+        0
+    } else {
+        // Consecutive ephemeral TCP ports can fall in the same UDP exclusion.
+        use rand::Rng;
+        rand::thread_rng().gen_range(49_152..=u16::MAX)
+    }
+}
+
+// Mihomo's mixed listener needs both transports on the same loopback port.
+// Windows can exclude a port for UDP while still offering it to TCP bind(0).
+fn reserve_mixed_port(
+    mut candidate_port: impl FnMut(usize) -> u16,
+) -> Result<(std::net::TcpListener, std::net::UdpSocket), String> {
+    use std::io::ErrorKind::{AddrInUse, PermissionDenied};
+    use std::net::{Ipv4Addr, TcpListener, UdpSocket};
+    for attempt in 0..MIXED_PORT_ATTEMPTS {
+        let candidate = candidate_port(attempt);
+        let tcp = match TcpListener::bind((Ipv4Addr::LOCALHOST, candidate)) {
+            Ok(socket) => socket,
+            Err(e) if matches!(e.kind(), AddrInUse | PermissionDenied) => continue,
+            Err(_) => return Err("PROXY_ENGINE_START_FAILED".into()),
+        };
+        let addr = tcp.local_addr().map_err(|_| "PROXY_ENGINE_START_FAILED")?;
+        match UdpSocket::bind(addr) {
+            Ok(udp) => return Ok((tcp, udp)),
+            Err(e) if matches!(e.kind(), AddrInUse | PermissionDenied) => continue,
+            Err(_) => return Err("PROXY_ENGINE_START_FAILED".into()),
+        }
+    }
+    Err("PROXY_ENGINE_START_FAILED".into())
+}
+
+#[cfg(test)]
+mod mixed_port_tests {
+    use super::{mixed_port_candidate, reserve_mixed_port, MIXED_PORT_ATTEMPTS};
+    use std::net::{Ipv4Addr, TcpListener, UdpSocket};
+
+    #[test]
+    fn retries_when_tcp_is_available_but_udp_is_busy() {
+        let (blocker_tcp, blocker_udp) = reserve_mixed_port(mixed_port_candidate).unwrap();
+        let addr = blocker_udp.local_addr().unwrap();
+        drop(blocker_tcp);
+        // The previous TCP-only check would accept this same port.
+        drop(TcpListener::bind(addr).unwrap());
+        let mut attempts = 0;
+        let (tcp, udp_reservation) = reserve_mixed_port(|attempt| {
+            attempts += 1;
+            if attempt == 0 {
+                addr.port()
+            } else {
+                mixed_port_candidate(attempt - 1)
+            }
+        })
+        .unwrap();
+
+        assert!(attempts >= 2);
+        assert_ne!(tcp.local_addr().unwrap(), addr);
+        assert_eq!(
+            tcp.local_addr().unwrap(),
+            udp_reservation.local_addr().unwrap()
+        );
+        assert_eq!(tcp.local_addr().unwrap().ip(), Ipv4Addr::LOCALHOST);
+        assert_eq!(blocker_udp.local_addr().unwrap(), addr);
+    }
+
+    #[test]
+    fn stops_retrying_when_every_candidate_is_busy() {
+        let (tcp, udp) = reserve_mixed_port(mixed_port_candidate).unwrap();
+        let addr = udp.local_addr().unwrap();
+        drop(tcp);
+        let mut attempts = 0;
+        let error = reserve_mixed_port(|_| {
+            attempts += 1;
+            addr.port()
+        })
+        .unwrap_err();
+
+        assert_eq!(attempts, MIXED_PORT_ATTEMPTS);
+        assert_eq!(error, "PROXY_ENGINE_START_FAILED");
+        assert!(UdpSocket::bind(addr).is_err());
+    }
+}
+
 async fn start_inner(
     binary: &Path,
     outbound: Value,
@@ -976,9 +1058,7 @@ async fn start_inner(
             names
         })
         .or(names);
-    let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
-        .await
-        .map_err(|_| "PROXY_ENGINE_START_FAILED")?;
+    let (listener, udp_reservation) = reserve_mixed_port(mixed_port_candidate)?;
     let port = listener
         .local_addr()
         .map_err(|_| "PROXY_ENGINE_START_FAILED")?
@@ -1044,8 +1124,6 @@ async fn start_inner(
     };
     let readiness_config = config.clone();
     let config = serde_json::to_vec(&config).map_err(|_| "PROXY_ENGINE_START_FAILED")?;
-    drop(listener);
-    drop(controller_listener);
     let runtime_dir = Arc::new(RuntimeDirectory::create().await?);
     if let Some((profile, _, _)) = &native {
         native_profile::restore(profile, runtime_dir.clone()).await?;
@@ -1057,6 +1135,8 @@ async fn start_inner(
             command.env("SAFE_PATHS", &profile.resource_directory);
         }
     }
+    // Release the port reservations only at the child handoff.
+    drop((listener, udp_reservation, controller_listener));
     let (mut child, process_lifetime) = process::spawn(&mut command).map_err(|error| {
         super::logger::log_warn(&format!(
             "[ProxyEngine] protected process spawn failed (kind={:?}, os_code={:?})",
@@ -1069,6 +1149,7 @@ async fn start_inner(
     let error = Arc::new(AtomicU8::new(0));
     let mut error_readers = Vec::new();
     let id = uuid::Uuid::new_v4();
+    let trace = Arc::new(ProcessTrace::new(id));
     let stdout = child.stdout.take();
     let stderr = child.stderr.take();
     super::logger::log_info(&format!(
@@ -1080,9 +1161,9 @@ async fn start_inner(
         error_readers.push(super::codex_proxy_engine_errors::read_with_providers(
             stdout,
             error.clone(),
-            id,
+            trace.clone(),
             "stdout",
-            Some(Arc::downgrade(&child)),
+            Arc::downgrade(&child),
             provider_progress.clone(),
         ));
     }
@@ -1090,9 +1171,9 @@ async fn start_inner(
         error_readers.push(super::codex_proxy_engine_errors::read_with_providers(
             stderr,
             error.clone(),
-            id,
+            trace.clone(),
             "stderr",
-            Some(Arc::downgrade(&child)),
+            Arc::downgrade(&child),
             provider_progress.clone(),
         ));
     }
@@ -1101,6 +1182,7 @@ async fn start_inner(
         _dependencies: Vec::new(),
         error,
         error_readers,
+        trace,
         child,
         _process_lifetime: process_lifetime,
         id,
@@ -1129,7 +1211,7 @@ async fn start_inner(
         if SHUTTING_DOWN.load(Ordering::SeqCst) {
             return Err("PROXY_ENGINE_STOPPED".into());
         }
-        children.insert(tunnel.id, Arc::downgrade(&tunnel.child));
+        children.insert(tunnel.id, (Arc::downgrade(&tunnel.child), tunnel.trace.clone()));
     }
     stdin
         .write_all(&config)

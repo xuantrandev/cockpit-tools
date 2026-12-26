@@ -14,12 +14,18 @@
 mod account_cost;
 pub mod aggregator;
 pub mod audit;
+#[cfg(test)]
+mod isolated_tests;
+mod jsonl;
 pub mod models;
+mod orca_roots;
+mod overview_cache;
 pub mod pricing;
 pub mod protobuf;
 pub mod quota_calibration;
 pub mod rehydrate;
 pub mod scanner;
+mod t3_roots;
 pub mod types;
 pub(crate) use account_cost::{
     observe_desktop_usage, query_account_window_costs, AccountWindow, AccountWindowCost,
@@ -28,7 +34,6 @@ pub use quota_calibration::{
     analyze_quota_capacity, QuotaCalibrationRequest, QuotaCalibrationResponse,
 };
 
-#[cfg(target_os = "windows")]
 use std::collections::{HashMap, HashSet};
 use std::fs::{self, File};
 use std::io::Write;
@@ -42,7 +47,7 @@ use serde::{Deserialize, Serialize};
 use crate::modules::account;
 
 use self::aggregator::{aggregate_dashboard, query_conversation_list};
-use self::audit::{merge_companion_scan, resolve_companion_cli_data_dir};
+use self::audit::{finalize_companion_scan, merge_companion_scan, resolve_companion_cli_data_dir};
 use self::rehydrate::{get_rehydrate_status, set_rehydrate_enabled};
 use self::scanner::{
     build_conversation_detail, get_default_antigravity_data_dir, AntigravityScanner,
@@ -60,6 +65,8 @@ const RECENT_SCAN_REUSE_WINDOW: Duration = Duration::from_millis(2_500);
 #[serde(rename_all = "camelCase")]
 struct PersistedTokenUsageSettings {
     #[serde(default)]
+    retain_deleted: bool,
+    #[serde(default)]
     custom_data_dir: Option<String>,
 }
 
@@ -76,6 +83,7 @@ struct ScannerState {
     custom_data_dir: Option<String>,
     scanner: AntigravityScanner,
     cli_scanner: Option<AntigravityScanner>,
+    isolated_scanners: HashMap<PathBuf, AntigravityScanner>,
     #[cfg(target_os = "windows")]
     instance_scanners: HashMap<PathBuf, AntigravityScanner>,
 }
@@ -101,27 +109,119 @@ fn scan_with_companions(state: &mut ScannerState, rebuild: bool) -> ScanResult {
         state.cli_scanner =
             create_cli_scanner(state.custom_data_dir.as_deref(), &state.storage_dir);
     }
-    let mut primary = state.scanner.scan(rebuild, state.cli_scanner.is_none());
+    if state.custom_data_dir.is_some() {
+        state.isolated_scanners.clear();
+        return state.scanner.scan(rebuild, true);
+    }
+    let mut primary = state
+        .scanner
+        .scan_for_merge(rebuild, state.cli_scanner.is_none());
     #[cfg(target_os = "windows")]
     scan_windows_instance_roots(state, &mut primary, rebuild);
     if let Some(ref mut cli_sc) = state.cli_scanner {
-        let cli_res = cli_sc.scan(rebuild, false);
+        cli_sc.retain_deleted = state.scanner.retain_deleted;
+        let cli_res = cli_sc.scan_for_merge(rebuild, false);
         merge_companion_scan(&mut primary, cli_res, ClientSourceKind::Cli);
     }
+    scan_isolated_roots(
+        state,
+        &mut primary,
+        rebuild,
+        t3_roots::discover_t3_data_dirs(),
+        orca_roots::discover_orca_data_dirs(),
+    );
+    finalize_companion_scan(&mut primary);
     primary
+}
+
+/// Reconcile T3 profiles and Orca slots together so aliases are scanned just once.
+fn scan_isolated_roots(
+    state: &mut ScannerState,
+    primary: &mut ScanResult,
+    rebuild: bool,
+    (t3, mut warnings): (Vec<PathBuf>, Vec<String>),
+    (orca, orca_warnings): (Vec<PathBuf>, Vec<String>),
+) {
+    if state.custom_data_dir.is_some() {
+        state.isolated_scanners.clear();
+        return;
+    }
+    warnings.extend(orca_warnings);
+    let incomplete = !warnings.is_empty();
+    if let Some(error) = warnings.first() {
+        primary
+            .scan
+            .discovery_error
+            .get_or_insert_with(|| error.clone());
+    }
+    primary.scan.warnings.extend(warnings);
+    let mut visited = HashSet::new();
+    if let Ok(path) = primary.data_dir.canonicalize() {
+        visited.insert(path);
+    }
+    for path in primary.companion_data_dirs.values() {
+        if let Ok(path) = path.canonicalize() {
+            visited.insert(path);
+        }
+    }
+    for path in &primary.scan.instance_data_dirs {
+        if let Ok(path) = Path::new(path).canonicalize() {
+            visited.insert(path);
+        }
+    }
+    // Include the official CLI root even if it contributed no conversations.
+    if let Some(path) = resolve_companion_cli_data_dir(&primary.data_dir) {
+        if let Ok(path) = path.canonicalize() {
+            visited.insert(path);
+        }
+    }
+    let mut active = HashSet::new();
+    let roots = t3
+        .into_iter()
+        .map(|root| (root, "t3_cache"))
+        .chain(orca.into_iter().map(|root| (root, "orca_cache")));
+    for (root, cache) in roots {
+        if !visited.insert(root.clone()) {
+            continue;
+        }
+        active.insert(root.clone());
+        let scanner = state
+            .isolated_scanners
+            .entry(root.clone())
+            .or_insert_with(|| {
+                AntigravityScanner::new(Some(root), state.storage_dir.join(cache), true)
+            });
+        scanner.retain_deleted = state.scanner.retain_deleted;
+        merge_companion_scan(
+            primary,
+            scanner.scan_for_merge(rebuild, false),
+            ClientSourceKind::Cli,
+        );
+    }
+    if !incomplete {
+        state
+            .isolated_scanners
+            .retain(|root, _| active.contains(root));
+    }
 }
 
 #[cfg(target_os = "windows")]
 fn scan_windows_instance_roots(state: &mut ScannerState, primary: &mut ScanResult, rebuild: bool) {
     use super::{antigravity_desktop_isolation, antigravity_legacy_instance};
 
+    let mut incomplete = false;
+    let mut warn = |primary: &mut ScanResult, error: String| {
+        incomplete = true;
+        primary
+            .scan
+            .discovery_error
+            .get_or_insert_with(|| error.clone());
+        primary.scan.warnings.push(error);
+    };
     let instances = match antigravity_legacy_instance::load_instance_store() {
         Ok(store) => store.instances,
         Err(error) => {
-            primary
-                .scan
-                .warnings
-                .push(format!("Antigravity instance data: {error}"));
+            warn(primary, format!("Antigravity instance data: {error}"));
             return;
         }
     };
@@ -135,24 +235,16 @@ fn scan_windows_instance_roots(state: &mut ScannerState, primary: &mut ScanResul
             Ok(Some(path)) => path,
             Ok(None) => continue,
             Err(error) => {
-                primary
-                    .scan
-                    .warnings
-                    .push(format!("{}: {error}", instance.name));
+                warn(primary, format!("{}: {error}", instance.name));
                 continue;
             }
         };
         let root = gemini.join("antigravity");
-        if !root.is_dir() {
-            continue;
-        }
         let canonical = match root.canonicalize() {
             Ok(path) => path,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => continue,
             Err(error) => {
-                primary
-                    .scan
-                    .warnings
-                    .push(format!("{}: {error}", root.display()));
+                warn(primary, format!("{}: {error}", root.display()));
                 continue;
             }
         };
@@ -167,15 +259,18 @@ fn scan_windows_instance_roots(state: &mut ScannerState, primary: &mut ScanResul
                 true,
             )
         });
+        scanner.retain_deleted = state.scanner.retain_deleted;
         merge_companion_scan(
             primary,
-            scanner.scan(rebuild, false),
+            scanner.scan_for_merge(rebuild, false),
             ClientSourceKind::Desktop,
         );
     }
-    state
-        .instance_scanners
-        .retain(|path, _| active_scanners.contains(path));
+    if !incomplete {
+        state
+            .instance_scanners
+            .retain(|path, _| active_scanners.contains(path));
+    }
 }
 
 static SNAPSHOT_STORE: OnceLock<RwLock<Option<SnapshotEntry>>> = OnceLock::new();
@@ -205,11 +300,16 @@ fn resolve_storage_dir() -> Result<PathBuf, String> {
 }
 
 fn read_persisted_settings(storage_dir: &Path) -> PersistedTokenUsageSettings {
-    let path = storage_dir.join(SETTINGS_FILE_NAME);
-    fs::read_to_string(&path)
-        .ok()
-        .and_then(|raw| serde_json::from_str::<PersistedTokenUsageSettings>(&raw).ok())
-        .unwrap_or_default()
+    load_scan_settings(storage_dir).unwrap_or_default()
+}
+
+// A transient settings error must not turn a retention-enabled scan into a purge.
+fn load_scan_settings(storage_dir: &Path) -> Result<PersistedTokenUsageSettings, String> {
+    match fs::read_to_string(storage_dir.join(SETTINGS_FILE_NAME)) {
+        Ok(raw) => serde_json::from_str(&raw).map_err(|e| e.to_string()),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(Default::default()),
+        Err(e) => Err(e.to_string()),
+    }
 }
 
 fn write_persisted_settings(
@@ -255,6 +355,7 @@ fn build_settings_snapshot(custom_data_dir: Option<&str>) -> AntigravityTokenUsa
         None => (default_dir.clone(), false),
     };
     AntigravityTokenUsageSettings {
+        retain_deleted: resolve_storage_dir().is_ok_and(|dir| read_persisted_settings(&dir).retain_deleted),
         custom_data_dir: clean_custom,
         effective_data_dir,
         default_data_dir: default_dir,
@@ -318,8 +419,8 @@ fn run_coordinated_scan(
         }
     }
 
+    let persisted = load_scan_settings(&storage_dir)?;
     let state = coord_guard.get_or_insert_with(|| {
-        let persisted = read_persisted_settings(&storage_dir);
         let custom = sanitize_custom_dir(persisted.custom_data_dir.as_deref());
         let cli_scanner = create_cli_scanner(custom.as_deref(), &storage_dir);
         ScannerState {
@@ -327,24 +428,42 @@ fn run_coordinated_scan(
             custom_data_dir: custom.clone(),
             scanner: AntigravityScanner::new(custom.map(PathBuf::from), storage_dir.clone(), true),
             cli_scanner,
+            isolated_scanners: HashMap::new(),
             #[cfg(target_os = "windows")]
             instance_scanners: HashMap::new(),
         }
     });
 
     if state.storage_dir != storage_dir {
-        let persisted = read_persisted_settings(&storage_dir);
         let custom = sanitize_custom_dir(persisted.custom_data_dir.as_deref());
         state.storage_dir = storage_dir.clone();
         state.custom_data_dir = custom.clone();
         state.scanner =
             AntigravityScanner::new(custom.map(PathBuf::from), storage_dir.clone(), true);
         state.cli_scanner = create_cli_scanner(state.custom_data_dir.as_deref(), &storage_dir);
+        state.isolated_scanners.clear();
         #[cfg(target_os = "windows")]
         state.instance_scanners.clear();
     }
 
+    state.scanner.retain_deleted = persisted.retain_deleted;
     let scan = Arc::new(scan_with_companions(state, rebuild));
+    if let Some(error) = &scan.scan.discovery_error {
+        // Keep the existing complete snapshot, including its workspace labels
+        // and companion roots. A cold query can still show saved conversations.
+        if !reuse_if_any
+            || scan.conversations.is_empty()
+            || read_snapshot_if_matching(&storage_dir).is_some()
+        {
+            return Err(error.clone());
+        }
+        return Ok(SnapshotEntry {
+            storage_dir,
+            custom_data_dir: state.custom_data_dir.clone(),
+            completed_at: Instant::now(),
+            scan,
+        });
+    }
     let entry = SnapshotEntry {
         storage_dir,
         custom_data_dir: state.custom_data_dir.clone(),
@@ -365,29 +484,39 @@ pub fn query_token_usage(
     query: Option<DashboardQueryRequest>,
 ) -> Result<DashboardBundleResponse, String> {
     let storage_dir = resolve_storage_dir()?;
-    let entry = match read_snapshot_if_matching(&storage_dir) {
-        Some(hit) => hit,
-        None => run_coordinated_scan(storage_dir, false, true)?,
-    };
-    Ok(build_bundle(
-        &entry.scan,
-        entry.custom_data_dir.as_deref(),
-        query.as_ref(),
+    if let Some(entry) = read_snapshot_if_matching(&storage_dir) {
+        return Ok(bundle_and_cache_overview(&entry, query.as_ref()));
+    }
+    let entry = run_coordinated_scan(storage_dir, false, true)?;
+    Ok(bundle_and_cache_overview(&entry, query.as_ref()))
+}
+
+pub fn read_cached_usage_overview(preset: &str) -> Result<Option<types::KpiSummary>, String> {
+    Ok(overview_cache::read_overview(
+        &resolve_storage_dir()?,
+        preset,
     ))
 }
 
-/// Incremental WAL-aware sync (`rebuild == false`, single-flight coalesced) or full rescan (`rebuild == true`).
+fn bundle_and_cache_overview(
+    entry: &SnapshotEntry,
+    query: Option<&DashboardQueryRequest>,
+) -> DashboardBundleResponse {
+    let bundle = build_bundle(&entry.scan, entry.custom_data_dir.as_deref(), query);
+    if entry.scan.scan.discovery_error.is_none() {
+        overview_cache::save_overview(&entry.storage_dir, query, &bundle);
+    }
+    bundle
+}
+
+/// Incremental WAL-aware sync, with a full rescan only on explicit rebuild.
 pub fn sync_token_usage(
     rebuild: bool,
     query: Option<DashboardQueryRequest>,
 ) -> Result<DashboardBundleResponse, String> {
     let storage_dir = resolve_storage_dir()?;
     let entry = run_coordinated_scan(storage_dir, rebuild, false)?;
-    Ok(build_bundle(
-        &entry.scan,
-        entry.custom_data_dir.as_deref(),
-        query.as_ref(),
-    ))
+    Ok(bundle_and_cache_overview(&entry, query.as_ref()))
 }
 
 /// Extracts full per-turn breakdown for a single conversation on demand (~1–2 ms) without blocking scans.
@@ -422,22 +551,23 @@ pub fn get_token_usage_settings() -> Result<AntigravityTokenUsageSettings, Strin
 }
 
 pub fn set_custom_data_dir(
+    retain_deleted: Option<bool>,
     custom_dir: Option<String>,
     query: Option<DashboardQueryRequest>,
 ) -> Result<DashboardBundleResponse, String> {
     let storage_dir = resolve_storage_dir()?;
     let next_custom = sanitize_custom_dir(custom_dir.as_deref());
-    write_persisted_settings(
-        &storage_dir,
-        &PersistedTokenUsageSettings {
-            custom_data_dir: next_custom.clone(),
-        },
-    )?;
 
     let mut coord_guard = coordinator_lock()
         .lock()
         .map_err(|_| "Antigravity token usage scan lock poisoned".to_string())?;
 
+    let mut settings = load_scan_settings(&storage_dir)?;
+    if let Some(keep) = retain_deleted {
+        settings.retain_deleted = keep;
+    }
+    settings.custom_data_dir = next_custom.clone();
+    write_persisted_settings(&storage_dir, &settings)?;
     let scanner = AntigravityScanner::new(
         next_custom.clone().map(PathBuf::from),
         storage_dir.clone(),
@@ -449,9 +579,11 @@ pub fn set_custom_data_dir(
         custom_data_dir: next_custom.clone(),
         scanner,
         cli_scanner,
+        isolated_scanners: HashMap::new(),
         #[cfg(target_os = "windows")]
         instance_scanners: HashMap::new(),
     };
+    next_state.scanner.retain_deleted = settings.retain_deleted;
     let scan = Arc::new(scan_with_companions(&mut next_state, false));
     *coord_guard = Some(next_state);
 

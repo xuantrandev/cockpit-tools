@@ -1,4 +1,5 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import '../styles/pages/antigravity-token-usage.css';
+import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
 import { createPortal } from 'react-dom';
 import { useTranslation } from 'react-i18next';
 import {
@@ -27,6 +28,7 @@ import {
   Zap,
 } from 'lucide-react';
 import { useEscCloseTopmost } from '../hooks/useEscClose';
+import { useLocalCalendarRollover } from '../hooks/useLocalCalendarRollover';
 import { OverviewTabsHeader } from '../components/OverviewTabsHeader';
 import {
   SingleSelectDropdown,
@@ -66,12 +68,17 @@ import type {
   TimeGranularity,
 } from '../types/antigravityTokenUsage';
 import type { Page } from '../types/navigation';
+import { getAntigravityTierBadge } from '../utils/account';
 import { buildAntigravityConversationContext } from '../utils/antigravityConversationContext';
 import { formatAntigravityCacheHitRate } from '../utils/antigravityUsageMetrics';
 import {
   formatSessionUsageCount,
   formatSessionUsageTokensShort,
 } from '../utils/codexSessionUsageFormat';
+import {
+  isMainWindowContentVisible,
+  subscribeMainWindowContentVisibility,
+} from '../utils/mainWindowContentVisibility';
 
 function TokenAmount({
   value,
@@ -121,6 +128,11 @@ function KindBadge({ kind }: { kind: ConversationKind }) {
   return <span className={`ag-kind-badge is-${kind}`}>{label}</span>;
 }
 
+function toLocalYmd(date: Date): string {
+  const pad = (n: number) => String(n).padStart(2, '0');
+  return `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())}`;
+}
+
 export function AntigravityTokenUsagePage({
   onNavigate,
 }: {
@@ -130,11 +142,17 @@ export function AntigravityTokenUsagePage({
   const lang = i18n.resolvedLanguage || i18n.language || 'en';
 
   const [range, setRange] = useAntigravityUsageRange();
+  const [useCustomRange, setUseCustomRange] = useState<boolean>(false);
+  const [customFrom, setCustomFrom] = useState<string>(() =>
+    toLocalYmd(new Date(Date.now() - 6 * 86_400_000)),
+  );
+  const [customTo, setCustomTo] = useState<string>(() => toLocalYmd(new Date()));
   const [granularity, setGranularity] = useState<TimeGranularity>('day');
   const [kindFilter, setKindFilter] = useState<string>('');
   const [modelFilter, setModelFilter] = useState<string>('');
   const [workspaceFilter, setWorkspaceFilter] = useState<string>('');
   const [sourceFilter, setSourceFilter] = useState('');
+  const [accountFilter, setAccountFilter] = useState<string>('');
   const [usagePage, setUsagePage] = useState(1);
   const [searchInput, setSearchInput] = useState<string>('');
   const [debouncedSearch, setDebouncedSearch] = useState<string>('');
@@ -196,13 +214,22 @@ export function AntigravityTokenUsagePage({
   );
   const [rehydrateBusy, setRehydrateBusy] = useState<boolean>(false);
   const [activeTab, setActiveTab] = useState<'usage' | 'calibration'>('usage');
+  const windowVisible = useSyncExternalStore(
+    subscribeMainWindowContentVisibility,
+    isMainWindowContentVisible,
+  );
+  // Relative date ranges and the annual heatmap follow the local calendar.
+  const observedDay = useLocalCalendarRollover(windowVisible && activeTab === 'usage');
 
   const queryVersionRef = useRef(0);
   const syncVersionRef = useRef(0);
   const latestQueryRef = useRef<DashboardQueryRequest | null>(null);
   const detailReqRef = useRef(0);
   const detailDialogRef = useRef<HTMLDivElement>(null);
-  const hourly = selectedHeatmapDate !== null || range === 'today';
+  const hourly =
+    selectedHeatmapDate !== null ||
+    (!useCustomRange && range === 'today') ||
+    (useCustomRange && Boolean(customFrom) && customFrom === customTo);
 
   const resetUsagePages = useCallback(() => {
     setPage(1);
@@ -219,14 +246,15 @@ export function AntigravityTokenUsagePage({
 
   const queryPayload = useMemo<DashboardQueryRequest>(
     () => ({
-      preset: selectedHeatmapDate ? 'custom' : range,
-      from: selectedHeatmapDate ?? undefined,
-      to: selectedHeatmapDate ?? undefined,
+      preset: selectedHeatmapDate || useCustomRange ? 'custom' : range,
+      from: selectedHeatmapDate ?? (useCustomRange ? customFrom || undefined : undefined),
+      to: selectedHeatmapDate ?? (useCustomRange ? customTo || undefined : undefined),
       granularity: hourly ? 'hour' : granularity,
       kind: kindFilter,
       model: modelFilter,
       workspace: workspaceFilter,
       source: sourceFilter,
+      accountId: accountFilter || undefined,
       search: debouncedSearch,
       sort: sortField,
       order: sortOrder,
@@ -235,6 +263,9 @@ export function AntigravityTokenUsagePage({
       usagePage,
     }),
     [
+      accountFilter,
+      customFrom,
+      customTo,
       debouncedSearch,
       granularity,
       hourly,
@@ -247,6 +278,7 @@ export function AntigravityTokenUsagePage({
       sortOrder,
       sourceFilter,
       usagePage,
+      useCustomRange,
       workspaceFilter,
     ],
   );
@@ -300,6 +332,9 @@ export function AntigravityTokenUsagePage({
           return;
         }
         if (queryVersionRef.current === qVerAtStart) {
+          // Supersede any pending read of the pre-scan snapshot.
+          queryVersionRef.current++;
+          setError('');
           setBundle(res);
           setLoading(false);
         } else if (latestQueryRef.current) {
@@ -326,7 +361,7 @@ export function AntigravityTokenUsagePage({
 
   useEffect(() => {
     void loadQuery(queryPayload);
-  }, [loadQuery, queryPayload]);
+  }, [loadQuery, queryPayload, observedDay]);
 
   useEffect(() => {
     if (!hasRecentAntigravityTokenSync(4_000)) {
@@ -340,7 +375,7 @@ export function AntigravityTokenUsagePage({
     const confirmed = await confirmDialog(
       t(
         'antigravityTokenUsage.rebuildConfirm.message',
-        'Clear Cockpit Tools local scan cache and re-read all Antigravity session files in read-only mode. Continue?',
+        'Rescan all Antigravity sessions in read-only mode? If a folder cannot be read, previous totals are kept.',
       ),
       {
         title: t(
@@ -355,7 +390,11 @@ export function AntigravityTokenUsagePage({
   }, [runSync, t]);
 
   const changeDataDir = useCallback(
-    async (customDir: string | null) => {
+    async (customDir: string | null, retainDeleted?: boolean) => {
+      if (retainDeleted === false && !(await confirmDialog(
+        t('antigravityTokenUsage.dataDir.clearDeleted'),
+        { kind: 'warning' },
+      ))) return;
       const query = latestQueryRef.current ?? queryPayload;
       const sVer = ++syncVersionRef.current;
       setSyncing(true);
@@ -364,16 +403,31 @@ export function AntigravityTokenUsagePage({
         const res = await setAntigravityTokenUsageDataDir(customDir, {
           ...query,
           page: 1,
-        });
+          usagePage: 1,
+        }, retainDeleted);
         if (sVer !== syncVersionRef.current) return;
         const currentQuery = latestQueryRef.current ?? queryPayload;
         // A read started during the scan may still use the previous folder.
         queryVersionRef.current++;
-        setPage(1);
-        if (currentQuery === query) {
+        resetUsagePages();
+        // The catalog covers the whole folder, even when the old filters match no rows.
+        const { catalog, scan } = res.summary;
+        const { model, workspace, source } = currentQuery;
+        const missingModel = model && !catalog.models.some((item) => item.modelId === model);
+        const missingWorkspace = workspace
+          && !catalog.workspaces.some((item) => item.workspaceKey === workspace);
+        const missingInstance = source && source !== 'main' && source !== 'cli'
+          && !scan.instanceDataDirs?.includes(source);
+        if (missingModel) setModelFilter('');
+        if (missingWorkspace) setWorkspaceFilter('');
+        if (missingInstance) setSourceFilter('');
+        // A reset schedules a fresh read through the queryPayload effect.
+        const filtersReset = Boolean(missingModel || missingWorkspace || missingInstance);
+        if (currentQuery === query || filtersReset) {
+          // Keep directory controls available even if the fresh read fails.
           setBundle(res);
-          setLoading(false);
-        } else if (currentQuery.page === 1) {
+          setLoading(filtersReset);
+        } else if (currentQuery.page === 1 && currentQuery.usagePage === 1) {
           void loadQuery(currentQuery);
         }
       } catch (err) {
@@ -386,7 +440,7 @@ export function AntigravityTokenUsagePage({
         }
       }
     },
-    [loadQuery, queryPayload],
+    [loadQuery, queryPayload, resetUsagePages],
   );
 
   const handleChooseDataDir = useCallback(async () => {
@@ -476,6 +530,7 @@ export function AntigravityTokenUsagePage({
       { value: '30d', label: t('antigravityTokenUsage.range.30d', 'Last 30 Days') },
       { value: 'month', label: t('antigravityTokenUsage.range.month', 'This Month') },
       { value: 'all', label: t('antigravityTokenUsage.range.all', 'All Time') },
+      { value: 'custom', label: t('antigravityTokenUsage.range.custom', 'Custom Range') },
     ],
     [t],
   );
@@ -523,6 +578,34 @@ export function AntigravityTokenUsagePage({
     ],
     [bundle?.summary.catalog.workspaces, t],
   );
+
+  const accountOptions = useMemo<SingleSelectOption[]>(() => {
+    const base: SingleSelectOption[] = [
+      {
+        value: '',
+        label: t('antigravityTokenUsage.filters.allAccounts', 'All Accounts'),
+      },
+    ];
+    for (const acc of bundle?.summary.catalog.accounts ?? []) {
+      const badge = getAntigravityTierBadge({
+        subscription_tier: acc.subscriptionTier ?? undefined,
+      });
+      base.push({
+        value: acc.accountId,
+        label: acc.email,
+        title: acc.email,
+        badge: (
+          <span
+            className={`tier-badge ${badge.className}`}
+            title={badge.rawTier || badge.label}
+          >
+            {badge.label}
+          </span>
+        ),
+      });
+    }
+    return base;
+  }, [bundle?.summary.catalog.accounts, t]);
 
   const summary = bundle?.summary;
   const instanceDataDirs = summary?.scan.instanceDataDirs;
@@ -688,7 +771,13 @@ export function AntigravityTokenUsagePage({
         </div>
 
         {activeTab === 'calibration' ? (
-          <AntigravityQuotaCalibration />
+          <AntigravityQuotaCalibration
+            onInspectAccount={(accountId) => {
+              resetUsagePages();
+              setAccountFilter(accountId);
+              setActiveTab('usage');
+            }}
+          />
         ) : (
           <>
 
@@ -715,6 +804,15 @@ export function AntigravityTokenUsagePage({
               disabled={syncing}
             >
               {t('antigravityTokenUsage.dataDir.choose', 'Change Folder')}
+            </button>
+            <button
+              type="button"
+              className={settings.retainDeleted ? 'btn btn-primary btn-sm' : 'btn btn-secondary btn-sm'}
+              aria-pressed={!!settings.retainDeleted}
+              disabled={syncing}
+              onClick={() => void changeDataDir(settings.customDataDir, !settings.retainDeleted)}
+            >
+              {t('antigravityTokenUsage.dataDir.keepDeleted')}
             </button>
             {settings.isCustomDataDir ? (
               <button
@@ -804,21 +902,57 @@ export function AntigravityTokenUsagePage({
               {t('antigravityTokenUsage.range.label', 'Time Range')}
             </span>
             <SingleSelectDropdown variant="compact"
-              value={range}
+              value={useCustomRange ? 'custom' : range}
               options={rangeOptions}
               onChange={(val) => {
                 resetUsagePages();
                 setSelectedHeatmapDate(null);
-                setRange(normalizeAntigravityUsageRange(val));
+                if (val === 'custom') {
+                  setUseCustomRange(true);
+                } else {
+                  setUseCustomRange(false);
+                  setRange(normalizeAntigravityUsageRange(val));
+                }
               }}
               ariaLabel={t(
                 'antigravityTokenUsage.range.label',
                 'Time Range',
               )}
               menuWidth={150}
-              menuMaxHeight={240}
+              menuMaxHeight={260}
             />
           </label>
+
+          {useCustomRange && !selectedHeatmapDate ? (
+            <div className="ag-token-usage__field ag-token-usage__custom-range-field">
+              <span>
+                {t('antigravityTokenUsage.range.customInterval', 'Date Range')}
+              </span>
+              <div className="ag-cal-custom-range">
+                <input
+                  type="date"
+                  className="ag-cal-datetime-input"
+                  value={customFrom}
+                  onChange={(e) => {
+                    resetUsagePages();
+                    setCustomFrom(e.target.value);
+                  }}
+                  aria-label={t('antigravityTokenUsage.range.customFrom', 'From Date')}
+                />
+                <span className="ag-cal-range-sep">→</span>
+                <input
+                  type="date"
+                  className="ag-cal-datetime-input"
+                  value={customTo}
+                  onChange={(e) => {
+                    resetUsagePages();
+                    setCustomTo(e.target.value);
+                  }}
+                  aria-label={t('antigravityTokenUsage.range.customTo', 'To Date')}
+                />
+              </div>
+            </div>
+          ) : null}
 
           {!hourly && <label className="ag-token-usage__field">
             <span>
@@ -917,6 +1051,24 @@ export function AntigravityTokenUsagePage({
               menuWidth={220}
             />
           </label>
+
+          {accountOptions.length > 1 ? (
+            <label className="ag-token-usage__field">
+              <span>{t('antigravityTokenUsage.filters.accountLabel', 'Account')}</span>
+              <SingleSelectDropdown
+                variant="compact"
+                value={accountFilter}
+                options={accountOptions}
+                onChange={(value) => {
+                  resetUsagePages();
+                  setAccountFilter(value);
+                }}
+                ariaLabel={t('antigravityTokenUsage.filters.accountLabel', 'Account')}
+                menuWidth={270}
+                menuMaxHeight={280}
+              />
+            </label>
+          ) : null}
 
           <div className="ag-conv-search ag-usage-filter-search">
             <Search size={14} aria-hidden="true" />

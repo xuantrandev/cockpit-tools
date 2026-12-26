@@ -2,19 +2,26 @@
 // depth in Windows production builds as in the test harness.
 #![recursion_limit = "256"]
 
+#[cfg(windows)]
+#[path = "../../crates/cockpit-core/src/modules/codex_cua_proxy.rs"]
+mod codex_cua_proxy;
 mod commands;
 pub mod error;
 mod models;
 mod modules;
 mod utils;
 mod frontend_smoke;
+#[cfg(target_os = "macos")]
+mod macos_login_restore;
+#[cfg(windows)]
+mod windows_startup;
 
 #[cfg(windows)]
 pub fn try_run_antigravity_background_worker() -> Option<i32> {
     modules::antigravity_background::windows::try_run()
 }
 
-#[cfg(target_os = "windows")]
+#[cfg(any(target_os = "windows", target_os = "macos"))]
 pub fn try_record_antigravity_ssh_host_key_proof() -> Option<i32> {
     modules::antigravity_ssh::try_record_host_key_proof()
 }
@@ -212,7 +219,7 @@ pub(crate) fn has_enabled_periodic_account_refresh(config: &modules::config::Use
     .any(|minutes| minutes > 0)
 }
 
-fn should_preserve_main_window_for_background_refresh(
+pub(crate) fn should_preserve_main_window_for_background_refresh(
     is_macos: bool,
     is_windows: bool,
     menu_bar_quota_enabled: bool,
@@ -220,6 +227,100 @@ fn should_preserve_main_window_for_background_refresh(
 ) -> bool {
     should_preserve_main_window_for_menu_bar_refresh(is_macos, menu_bar_quota_enabled)
         || (is_windows && has_enabled_periodic_account_refresh(config))
+}
+
+pub(crate) fn minimize_or_hide_main_window_on_close(
+    window: &tauri::Window,
+    config: &modules::config::UserConfig,
+) -> Result<(), String> {
+    let app = window.app_handle();
+    let tray_available = app.tray_by_id(modules::tray::TRAY_ID).is_some();
+    if !config.show_tray_icon || !tray_available {
+        return match window.minimize() {
+            Ok(()) => {
+                modules::process_memory::sync_main_webview_memory_target(app);
+                Ok(())
+            }
+            Err(err) => {
+                logger::log_warn(&format!("[Window] 最小化主窗口失败: {}", err));
+                Err(err.to_string())
+            }
+        };
+    }
+
+    let preserve_for_menu_bar = should_preserve_main_window_for_menu_bar_refresh(
+        cfg!(target_os = "macos"),
+        config.menu_bar_quota_enabled,
+    );
+    let preserve_for_background_refresh =
+        cfg!(target_os = "windows") && has_enabled_periodic_account_refresh(config);
+    if should_preserve_main_window_for_background_refresh(
+        cfg!(target_os = "macos"),
+        cfg!(target_os = "windows"),
+        config.menu_bar_quota_enabled,
+        config,
+    ) {
+        // Keep the WebView alive so its configured quota refresh scheduler can continue running.
+        match window.hide() {
+            Ok(()) => {
+                modules::process_memory::sync_main_webview_memory_target(app);
+                let _ = modules::tray::update_tray_menu(app);
+                if preserve_for_menu_bar {
+                    info!("[Window] 主窗口已隐藏到托盘，保留 WebView 以刷新菜单栏额度");
+                } else if preserve_for_background_refresh {
+                    info!("[Window] 主窗口已隐藏到托盘，保留 WebView 以继续后台额度刷新");
+                } else {
+                    info!("[Window] 主窗口已隐藏到托盘");
+                }
+                Ok(())
+            }
+            Err(err) => {
+                logger::log_warn(&format!(
+                    "[Window] 隐藏主窗口失败，回退为销毁 WebView: {}",
+                    err
+                ));
+                modules::floating_card_window::destroy_main_window_to_tray(window).map_err(
+                    |destroy_err| {
+                        logger::log_warn(&format!(
+                            "[Window] 销毁主窗口 WebView 失败: {}",
+                            destroy_err
+                        ));
+                        destroy_err
+                    },
+                )
+            }
+        }
+    } else {
+        match modules::floating_card_window::destroy_main_window_to_tray(window) {
+            Ok(()) => {
+                info!("[Window] 窗口已关闭到托盘");
+                Ok(())
+            }
+            Err(err) => {
+                // Full #686 behavior: destroy main WebView, keep tray process alive.
+                logger::log_warn(&format!(
+                    "[Window] 销毁主窗口 WebView 失败，回退为隐藏: {}",
+                    err
+                ));
+                match window.hide() {
+                    Ok(()) => {
+                        modules::process_memory::sync_main_webview_memory_target(app);
+                        let _ = modules::tray::update_tray_menu(app);
+                        modules::process_memory::trim_idle_process_memory();
+                        info!("[Window] 主窗口已回退隐藏到托盘");
+                        Ok(())
+                    }
+                    Err(hide_err) => {
+                        logger::log_warn(&format!(
+                            "[Window] 回退隐藏主窗口也失败: {}",
+                            hide_err
+                        ));
+                        Err(hide_err.to_string())
+                    }
+                }
+            }
+        }
+    }
 }
 
 fn apply_startup_minimized(app: &tauri::AppHandle) {
@@ -245,7 +346,6 @@ fn apply_startup_minimized(app: &tauri::AppHandle) {
         (window.minimize(), "最小化")
     };
 
-    #[cfg(target_os = "windows")]
     if result.is_ok() {
         modules::process_memory::sync_main_webview_memory_target(app);
     }
@@ -257,6 +357,28 @@ fn apply_startup_minimized(app: &tauri::AppHandle) {
 
 fn apply_tray_visibility(app: &tauri::AppHandle, visible: bool) -> Result<(), String> {
     modules::tray::set_tray_visibility(app, visible)
+}
+
+fn finish_main_window_startup(
+    app: &tauri::AppHandle,
+    state: Option<modules::main_window_state::MainWindowState>,
+) {
+    // The initial size is already in the config. Restore placement before startup minimize.
+    if let (Some(main), Some(state)) = (app.get_webview_window("main"), state) {
+        modules::main_window_state::restore_saved_placement(&main, state);
+    }
+    #[cfg(windows)]
+    if let Some(main) = app.get_webview_window("main") {
+        modules::floating_card_window::watch_main_webview(&main);
+    }
+    modules::process_memory::sync_main_webview_memory_target(app);
+    apply_startup_minimized(app);
+}
+
+fn show_startup_floating_card(app: &tauri::AppHandle) {
+    if let Err(err) = modules::floating_card_window::show_floating_card_window_on_startup(app) {
+        logger::log_warn(&format!("[FloatingCard] 启动时显示悬浮卡片失败: {}", err));
+    }
 }
 
 fn handle_zcode_oauth_deep_links(args: &[String]) -> bool {
@@ -288,8 +410,8 @@ fn summarize_deep_link_args(args: &[String]) -> Vec<String> {
         .collect()
 }
 
-fn configure_main_window_decorations(config: &mut tauri::Config, is_linux: bool) {
-    if is_linux {
+fn configure_main_window_decorations(config: &mut tauri::Config, disable_decorations: bool) {
+    if disable_decorations {
         if let Some(main) = config.app.windows.iter_mut().find(|window| window.label == "main") {
             main.decorations = false;
         }
@@ -309,9 +431,10 @@ pub fn run() {
     if let Some(code) = modules::codex_continuity_worker::try_run() {
         std::process::exit(code);
     }
+    #[cfg(target_os = "macos")]
+    let launch_probe = macos_login_restore::probe();
     logger::init_logger();
     modules::diagnostics::install_panic_hook();
-    modules::diagnostics::start_frontend_ready_watchdog();
     raise_process_file_descriptor_limit();
     // 启动时先加载一次配置，确保进程级代理环境与用户设置同步。
     let _ = modules::config::get_user_config();
@@ -326,7 +449,26 @@ pub fn run() {
 
     // Tauri and the tray's window recreation both read this configuration.
     let mut context = create_app_context();
-    configure_main_window_decorations(context.config_mut(), cfg!(target_os = "linux"));
+    #[cfg(windows)]
+    let mut startup_guard = match windows_startup::acquire(&context.config().identifier) {
+        Ok(Some(guard)) => Some(guard),
+        Ok(None) => {
+            logger::log_warn(
+                "[SingleInstance] Timed out waiting for startup, canceling this launch",
+            );
+            return;
+        }
+        Err(err) => {
+            logger::log_warn(&format!(
+                "[SingleInstance] Startup lock unavailable, falling back to the plugin: {err}"
+            ));
+            None
+        }
+    };
+    configure_main_window_decorations(
+        context.config_mut(),
+        cfg!(any(target_os = "linux", target_os = "windows")),
+    );
     let startup_main_window_state = context
         .config_mut()
         .app
@@ -334,6 +476,17 @@ pub fn run() {
         .iter_mut()
         .find(|window| window.label == "main")
         .and_then(modules::main_window_state::apply_state_to_window_config);
+    #[cfg(target_os = "macos")]
+    let window_probe = macos_login_restore::prepare(context.config_mut(), launch_probe);
+    #[cfg(target_os = "macos")]
+    let defer_windows = window_probe.is_some();
+    #[cfg(not(target_os = "macos"))]
+    let defer_windows = false;
+    if !defer_windows {
+        modules::diagnostics::start_frontend_ready_watchdog();
+    }
+    // Tauri creates the main window before it calls setup.
+    let startup_creation = (!defer_windows).then(modules::webview_creation::begin);
     let app = tauri::Builder::default()
         .plugin(tauri_plugin_clipboard_manager::init())
         .plugin(tauri_plugin_dialog::init())
@@ -385,6 +538,7 @@ pub fn run() {
             // 存储全局 AppHandle
             let _ = APP_HANDLE.set(app.handle().clone());
             modules::codex_quota_history::start_maintenance();
+            modules::acp_storage::start_maintenance();
             modules::claude_account::start_desktop_storage_maintenance();
 
             if let Err(err) = modules::app_lifecycle::install_system_shutdown_listener() {
@@ -395,6 +549,7 @@ pub fn run() {
             std::thread::spawn(|| {
                 modules::webkit_cache_maintenance::checkpoint_webkit_localstorage();
                 modules::workbuddy_auto_checkin::schedule_log_migration();
+                modules::workbuddy_ai_auto_checkin::schedule_log_migration();
                 modules::trae_auto_checkin::schedule_log_migration();
                 modules::minimax_code_auto_checkin::schedule_log_migration();
                 for result in [
@@ -404,6 +559,7 @@ pub fn run() {
                     modules::codex_account::schedule_codex_index_migration(),
                     modules::instance_store::schedule_legacy_registries(),
                     modules::provider_index_maintenance::schedule_all(),
+                    modules::workbuddy_session_transfer::schedule_recovery(),
                     modules::cursor_account::schedule_index_migration(),
                     modules::provider_current_state::schedule_migration(),
                     modules::wakeup_verification::schedule_migration(),
@@ -472,29 +628,12 @@ pub fn run() {
             }
 
             // 启动时同步设置合并（移至后台线程，不阻塞窗口显示）
-            std::thread::spawn(|| {
-                let current_config = modules::config::get_user_config();
-                if let Some(merged_language) = modules::sync_settings::merge_setting_on_startup(
-                    "language",
-                    &current_config.language,
-                    None,
-                ) {
-                    info!(
-                        "[SyncSettings] 启动时合并语言设置: {} -> {}",
-                        current_config.language, merged_language
-                    );
-                    if let Err(e) = modules::config::patch_user_config(|config| {
-                        config.language = merged_language;
-                        Ok(())
-                    }) {
-                        logger::log_error(&format!("[SyncSettings] 保存合并后的配置失败: {}", e));
-                    }
-                }
-            });
+            std::thread::spawn(modules::sync_settings::sync_startup_language);
 
             tauri::async_runtime::spawn(modules::codex_proxy_catalog::auto_refresh_loop());
             tauri::async_runtime::spawn(commands::account::auto_refresh::run(app.handle().clone()));
             tauri::async_runtime::spawn(modules::account_usage_attribution::run());
+            tauri::async_runtime::spawn(modules::t3code_provider_bindings::workbuddy_sync::run());
             modules::codex_reset_automation::schedule_migration();
             tauri::async_runtime::spawn(modules::codex_subscription_refresh::run());
             tauri::async_runtime::spawn(async {
@@ -691,10 +830,8 @@ pub fn run() {
                 }
             }
 
-            if let Err(err) =
-                modules::floating_card_window::show_floating_card_window_on_startup(&app.handle())
-            {
-                logger::log_warn(&format!("[FloatingCard] 启动时显示悬浮卡片失败: {}", err));
+            if !defer_windows {
+                show_startup_floating_card(app.handle());
             }
 
             let startup_args: Vec<String> = std::env::args().collect();
@@ -710,15 +847,21 @@ pub fn run() {
                 startup_external_import_handled
             ));
 
-            // The initial size is already in the config. Restore placement before startup minimize.
-            if let (Some(main), Some(state)) =
-                (app.get_webview_window("main"), startup_main_window_state)
-            {
-                modules::main_window_state::restore_saved_placement(&main, state);
+            #[cfg(windows)]
+            if let Some(main) = app.get_webview_window("main") {
+                modules::main_window_theme::apply_to_window(&main);
             }
-
-            apply_startup_minimized(&app.handle());
+            if defer_windows {
+                #[cfg(target_os = "macos")]
+                if let Some(probe) = window_probe {
+                    macos_login_restore::schedule(app.handle(), startup_main_window_state, probe);
+                }
+            } else {
+                finish_main_window_startup(app.handle(), startup_main_window_state);
+            }
+            drop(startup_creation);
             modules::workbuddy_auto_checkin::start_auto_checkin_scheduler(app.handle().clone());
+            modules::workbuddy_ai_auto_checkin::start_auto_checkin_scheduler(app.handle().clone());
             modules::trae_auto_checkin::start_trae_auto_checkin_scheduler(app.handle().clone());
             modules::minimax_code_auto_checkin::start_auto_checkin_scheduler(app.handle().clone());
 
@@ -736,73 +879,7 @@ pub fn run() {
                 match config.close_behavior {
                     CloseWindowBehavior::Minimize => {
                         api.prevent_close();
-                        if !config.show_tray_icon {
-                            if let Err(err) = window.minimize() {
-                                logger::log_warn(&format!("[Window] 最小化主窗口失败: {}", err));
-                            }
-                            return;
-                        }
-                        let preserve_for_menu_bar =
-                            should_preserve_main_window_for_menu_bar_refresh(
-                                cfg!(target_os = "macos"),
-                                config.menu_bar_quota_enabled,
-                            );
-                        let preserve_for_background_refresh = cfg!(target_os = "windows")
-                            && has_enabled_periodic_account_refresh(&config);
-                        if should_preserve_main_window_for_background_refresh(
-                            cfg!(target_os = "macos"),
-                            cfg!(target_os = "windows"),
-                            config.menu_bar_quota_enabled,
-                            &config,
-                        ) {
-                            // Keep the WebView alive so its configured quota refresh
-                            // scheduler can continue updating the native menu bar.
-                            if let Err(err) = window.hide() {
-                                modules::logger::log_warn(&format!(
-                                    "[Window] 隐藏主窗口失败，回退为销毁 WebView: {}",
-                                    err
-                                ));
-                                if let Err(destroy_err) =
-                                    modules::floating_card_window::destroy_main_window_to_tray(
-                                        window,
-                                    )
-                                {
-                                    modules::logger::log_warn(&format!(
-                                        "[Window] 销毁主窗口 WebView 失败: {}",
-                                        destroy_err
-                                    ));
-                                }
-                            } else {
-                                #[cfg(target_os = "windows")]
-                                modules::process_memory::sync_main_webview_memory_target(
-                                    window.app_handle(),
-                                );
-                                let _ = modules::tray::update_tray_menu(window.app_handle());
-                                if preserve_for_menu_bar {
-                                    info!("[Window] 主窗口已隐藏到托盘，保留 WebView 以刷新菜单栏额度");
-                                } else if preserve_for_background_refresh {
-                                    info!("[Window] 主窗口已隐藏到托盘，保留 WebView 以继续后台额度刷新");
-                                } else {
-                                    info!("[Window] 主窗口已隐藏到托盘");
-                                }
-                            }
-                        } else if let Err(err) =
-                            modules::floating_card_window::destroy_main_window_to_tray(window)
-                        {
-                            // Full #686 behavior: destroy main WebView, keep tray process alive.
-                            modules::logger::log_warn(&format!(
-                                "[Window] 销毁主窗口 WebView 失败，回退为隐藏: {}",
-                                err
-                            ));
-                            let _ = window.hide();
-                            #[cfg(target_os = "windows")]
-                            modules::process_memory::sync_main_webview_memory_target(
-                                window.app_handle(),
-                            );
-                            modules::process_memory::trim_idle_process_memory();
-                        } else {
-                            info!("[Window] 窗口已关闭到托盘");
-                        }
+                        let _ = minimize_or_hide_main_window_on_close(window, &config);
                     }
                     CloseWindowBehavior::Quit => {
                         modules::floating_card_window::request_app_exit();
@@ -833,11 +910,19 @@ pub fn run() {
             WindowEvent::Focused(true) if window.label() == "main" => {
                 modules::process_memory::sync_main_webview_memory_target(window.app_handle());
             }
+            #[cfg(target_os = "macos")]
+            WindowEvent::Focused(_) if window.label() == "main" => {
+                modules::process_memory::sync_main_webview_memory_target(window.app_handle());
+            }
             _ => {}
         })
         .invoke_handler(tauri::generate_handler![
             commands::codex_pelican::codex_pelican_start,
             commands::codex_pelican::codex_pelican_retry,
+            commands::codex_pelican::codex_pelican_fingerprint_data_status,
+            commands::codex_pelican::codex_pelican_fingerprint_data_refresh,
+            commands::codex_pelican::codex_pelican_fingerprint_prepare_challenges,
+            commands::codex_pelican::codex_pelican_fingerprint_stop_probe,
             commands::codex_pelican::codex_pelican_active,
             commands::codex_pelican::codex_pelican_get,
             commands::codex_pelican::codex_pelican_history,
@@ -867,6 +952,7 @@ pub fn run() {
             commands::account::get_antigravity_quota_capsule_sync_status,
             commands::account::set_current_account,
             commands::account::fetch_account_quota,
+            commands::account::set_antigravity_direct_quota,
             commands::account::refresh_all_quotas,
             commands::account::refresh_current_quota,
             commands::account::switch_account,
@@ -876,8 +962,11 @@ pub fn run() {
             modules::antigravity_ssh::save_antigravity_ssh_sync_config,
             commands::account::antigravity_launch_current,
             commands::account::sync_antigravity_standalone_acp,
+            commands::account::sync_agy_powertools_accounts,
+            commands::account::sync_antigravity_t3code_account,
             commands::account::cli_launch::switch_antigravity_cli,
             commands::account::cli_launch::launch_antigravity_cli,
+            commands::account::cli_launch::launch_isolated_antigravity_cli,
             commands::account::cli_launch::antigravity_cli_launch_command,
             commands::account::load_antigravity_switch_history,
             commands::account::clear_antigravity_switch_history,
@@ -898,6 +987,7 @@ pub fn run() {
             commands::antigravity_proxy::antigravity_proxy_set_mode,
             commands::antigravity_proxy::antigravity_proxy_clear,
             commands::account::fetch_account_note_mail_url,
+            commands::account::load_account_group_revision,
             commands::account::load_account_group_snapshot,
             commands::account::seed_account_groups,
             commands::account::load_account_groups,
@@ -905,6 +995,7 @@ pub fn run() {
             commands::account::load_platform_account_groups,
             commands::account::save_platform_account_groups,
             commands::account::sync_current_from_client,
+            commands::account::reconcile_antigravity_active_account,
             commands::account::sync_from_extension,
             // Device Commands
             // OAuth Commands
@@ -938,6 +1029,7 @@ pub fn run() {
             commands::claude::claude_desktop_gateway_list_models,
             commands::claude::claude_cli_login_open,
             commands::claude::claude_cli_login_status,
+            commands::claude::login_ip::claude_login_ip,
             commands::claude::import_claude_cli_from_local,
             commands::claude::claude_desktop_login_start,
             commands::claude::claude_desktop_login_complete,
@@ -1089,6 +1181,22 @@ pub fn run() {
             commands::desktop_cli::desktop_cli_add_to_path,
             commands::desktop_cli::desktop_cli_mcp_config,
             commands::desktop_cli::desktop_cli_export_skill,
+            commands::client_extensions::client_extensions_reload,
+            commands::client_extensions::client_extensions_get_mcp_snapshot,
+            commands::client_extensions::client_extensions_sync_mcp,
+            commands::client_extensions::client_extensions_toggle_mcp,
+            commands::client_extensions::client_extensions_remove_mcp,
+            commands::client_extensions::client_extensions_get_skills_snapshot,
+            commands::client_extensions::client_extensions_get_skill_detail,
+            commands::client_extensions::client_extensions_sync_skill,
+            commands::client_extensions::client_extensions_remove_skill,
+            commands::client_extensions::client_extensions_save_mcp_library,
+            commands::client_extensions::client_extensions_remove_mcp_library,
+            commands::client_extensions::client_extensions_import_skill,
+            commands::client_extensions::client_extensions_import_skill_path,
+            commands::client_extensions::client_extensions_search_skills,
+            commands::client_extensions::client_extensions_install_remote_skill,
+            commands::client_extensions::client_extensions_remove_skill_library,
             commands::system::launch_opencode_current,
             commands::system::validate_codex_app_path,
             commands::system::set_claude_app_scan_roots,
@@ -1106,6 +1214,7 @@ pub fn run() {
             commands::system::show_instance_floating_card_window,
             commands::system::get_floating_card_context,
             commands::system::get_local_timezone,
+            commands::system::sync_main_window_theme,
             commands::system::hide_floating_card_window,
             commands::system::hide_current_floating_card_window,
             commands::system::set_floating_card_always_on_top,
@@ -1174,6 +1283,7 @@ pub fn run() {
             commands::announcement::announcement_get_sponsor_module,
             commands::announcement::announcement_force_refresh_sponsor_module,
             commands::announcement::announcement_sync_sponsor_routes,
+            commands::remote_config::remote_config_cached_routes,
             commands::remote_config::remote_config_get_state,
             commands::remote_config::remote_config_force_refresh,
             // Group Commands
@@ -1187,7 +1297,9 @@ pub fn run() {
             commands::group::get_display_groups,
             // Codex Commands
             commands::codex::list_codex_accounts,
+            commands::codex::get_codex_account,
             commands::codex::get_current_codex_account,
+            commands::codex::get_local_codex_display_account_id,
             commands::codex::get_codex_profile_lifetime_tokens,
             commands::codex::get_codex_config_toml_path,
             commands::codex::get_codex_storage_paths,
@@ -1210,6 +1322,7 @@ pub fn run() {
             commands::codex::force_refresh_codex_tokens,
             commands::codex::switch_codex_account,
             commands::codex::codex_cancel_account_switch,
+            commands::codex::active_switch::codex_defer_active_switch,
             commands::codex::list_codex_recycled_accounts,
             commands::codex::export_codex_recycled_accounts,
             commands::codex::restore_codex_recycled_account,
@@ -1240,6 +1353,9 @@ pub fn run() {
             commands::codex::refresh_codex_quota,
             modules::codex_quota_sync::set_codex_quota_sync_disabled_emails,
             modules::codex_quota_history::get_codex_quota_history,
+            modules::codex_quota_history::get_codex_pool_quota_history,
+            modules::codex_session_visibility::pin_restore::codex_restore_backup_pins,
+            modules::codex_app_injection::quota_resume::codex_quota_resume_queue,
             modules::platform_quota_history::get_platform_quota_history,
             modules::codex_quota_history::management::codex_quota_history_settings,
             modules::codex_quota_history::management::set_codex_quota_history_settings,
@@ -1267,6 +1383,7 @@ pub fn run() {
             commands::codex::codex_oauth_open_browser,
             modules::authorization_browser::authorization_open_link,
             commands::codex::codex_oauth_open_incognito_window,
+            commands::codex::codex_oauth_browser_proxy_supported,
             commands::codex::codex_oauth_open_incognito_browser,
             commands::codex::codex_oauth_login_completed,
             commands::codex::codex_oauth_submit_callback_url,
@@ -1274,11 +1391,10 @@ pub fn run() {
             commands::codex::add_codex_account_with_token,
             commands::codex::add_codex_account_with_api_key,
             commands::codex::add_codex_account_from_grok,
-            commands::codex::add_codex_account_from_workbuddy,
-            commands::codex::get_codex_workbuddy_delegate_catalog,
-            commands::codex::create_codex_workbuddy_delegate_profile,
-            commands::codex::list_codex_workbuddy_delegate_profiles,
-            commands::codex::restore_codex_workbuddy_delegate_profile,
+            commands::codex::codex_acp_preview,
+            modules::codex_native_api::acp_runtime::codex_acp_runtime_ready,
+            commands::codex::codex_save_acp_launch,
+            commands::codex::codex_refresh_acp_models,
             commands::codex::add_codex_account_from_zcode,
             commands::codex::update_codex_account_name,
             commands::codex::update_codex_account_egress_proxy,
@@ -1358,6 +1474,7 @@ pub fn run() {
             commands::codex::codex_wakeup_pending_confirmations,
             commands::codex::codex_wakeup_respond_confirmation,
             commands::codex::codex_wakeup_run_task,
+            commands::codex::codex_wakeup_cancel_stagger_round,
             commands::codex::codex_wakeup_run_enabled_tasks,
             commands::codex::load_codex_account_groups,
             commands::codex::save_codex_account_groups,
@@ -1375,6 +1492,7 @@ pub fn run() {
             commands::codex::codex_query_model_provider_usage,
             commands::codex::codex_discover_remote_service,
             commands::codex::codex_query_remote_key_data,
+            commands::codex::codex_local_access_get_overview,
             commands::codex::codex_local_access_get_state,
             commands::codex::codex_local_access_refresh_model_data,
             commands::codex::codex_local_access_preview_claude_code_settings,
@@ -1383,7 +1501,10 @@ pub fn run() {
             commands::codex::codex_local_access_query_overload_counts,
             commands::codex::codex_local_access_query_overload_attempts,
             commands::codex::codex_local_access_get_request_detail,
+            commands::codex::codex_local_access_clear_request_affinity,
             commands::codex::codex_local_access_get_request_payload_logging,
+            modules::codex_native_api::large_upload::codex_large_upload_status,
+            modules::codex_native_api::large_upload::codex_large_upload_update,
             commands::codex::codex_local_access_get_request_payload_logging_status,
             commands::codex::codex_local_access_update_request_payload_logging,
             commands::codex::codex_local_access_clear_request_payloads,
@@ -1430,6 +1551,7 @@ pub fn run() {
             commands::codex::codex_local_access_update_image_generation_accounts,
             commands::codex::codex_local_access_update_access_scope,
             commands::codex::codex_local_access_update_client_base_url_host,
+            commands::codex::antigravity_api_service,
             commands::codex::codex_local_access_create_api_key,
             commands::codex::codex_local_access_save_account_pool,
             commands::codex::codex_local_access_delete_account_pool,
@@ -1440,6 +1562,7 @@ pub fn run() {
             commands::codex::codex_local_access_delete_api_key,
             commands::codex::codex_local_access_set_enabled,
             commands::codex::codex_local_access_activate,
+            commands::codex::codex_local_access_test_models,
             commands::codex::codex_local_access_test,
             commands::codex::codex_local_access_chat_test,
             commands::codex::codex_local_access_chat_test_stream,
@@ -1539,6 +1662,16 @@ pub fn run() {
             commands::ssh_server::set_ssh_server_selected,
             commands::ssh_server::test_ssh_server_connection,
             commands::ssh_server::sync_current_codex_account_to_ssh_server,
+            // Remote Environments (SSH) Commands
+            commands::remote_environment::list_remote_environments,
+            commands::remote_environment::upsert_remote_environment,
+            commands::remote_environment::delete_remote_environment,
+            commands::remote_environment::list_remote_ssh_config_hosts,
+            commands::remote_environment::test_remote_environment_connection,
+            commands::remote_environment::probe_remote_agent,
+            commands::remote_environment::switch_remote_agent_account,
+            commands::remote_environment::import_remote_agent_account,
+            commands::remote_environment::set_remote_account_binding,
             // CodeBuddy CN Commands
             commands::codebuddy_cn::list_codebuddy_cn_accounts,
             commands::codebuddy_cn::delete_codebuddy_cn_account,
@@ -1579,6 +1712,14 @@ pub fn run() {
             commands::workbuddy_ai::update_workbuddy_ai_account_tags,
             commands::workbuddy_ai::switch_workbuddy_ai_account,
             commands::workbuddy_ai::workbuddy_ai_launch_current,
+            commands::workbuddy_ai::get_checkin_status_workbuddy_ai,
+            commands::workbuddy_ai::checkin_workbuddy_ai,
+            commands::workbuddy_ai::get_workbuddy_ai_auto_checkin_config,
+            commands::workbuddy_ai::migrate_workbuddy_ai_auto_checkin_config,
+            commands::workbuddy_ai::save_workbuddy_ai_auto_checkin_config,
+            commands::workbuddy_ai::get_workbuddy_ai_auto_checkin_logs,
+            commands::workbuddy_ai::clear_workbuddy_ai_auto_checkin_logs,
+            commands::workbuddy_ai::run_workbuddy_ai_auto_checkin_now,
             commands::workbuddy::list_workbuddy_accounts,
             commands::workbuddy::get_workbuddy_credit_packages,
             commands::workbuddy::get_workbuddy_recent_credit_usage,
@@ -1964,6 +2105,7 @@ pub fn run() {
             // Codex Instance Commands
             commands::codex_instance::codex_get_instance_defaults,
             commands::codex_instance::codex_list_instances,
+            commands::codex_instance::maintenance::codex_config_maintenance_status,
             commands::codex_instance::codex_get_instance_quick_config,
             commands::codex_instance::codex_save_instance_context_management,
             commands::codex_instance::codex_save_instance_quick_config,
@@ -1994,6 +2136,7 @@ pub fn run() {
             commands::codex_instance::codex_open_session_rollout,
             commands::codex_instance::codex_get_session_resume_settings,
             commands::codex_instance::codex_retry_desktop_resume,
+            commands::codex_instance::codex_cancel_pending_resume,
             commands::codex_instance::codex_save_session_resume_settings,
             commands::codex_instance::codex_create_instance,
             commands::codex_instance::codex_update_instance,
@@ -2013,6 +2156,9 @@ pub fn run() {
             commands::instance_storage_cleanup::read_cached_storage_overview,
             commands::instance_storage_cleanup::refresh_storage_overview,
             commands::instance_storage_cleanup::cancel_storage_overview_scan,
+            commands::instance_storage_cleanup::scan_acp_storage,
+            commands::instance_storage_cleanup::cancel_acp_storage_scan,
+            commands::instance_storage_cleanup::clear_acp_storage,
             commands::instance_storage_cleanup::scan_orphan_instance_dirs,
             commands::instance_storage_cleanup::delete_orphan_instance_dirs,
             commands::instance::list_instances,
@@ -2036,6 +2182,7 @@ pub fn run() {
             commands::antigravity_legacy_instance::antigravity_legacy_open_instance_window,
             commands::antigravity_legacy_instance::antigravity_legacy_close_all_instances,
             commands::antigravity_token_usage::antigravity_query_token_usage,
+            commands::antigravity_token_usage::antigravity_read_cached_usage_overview,
             commands::antigravity_token_usage::antigravity_query_account_window_costs,
             commands::antigravity_token_usage::antigravity_sync_token_usage,
             commands::antigravity_token_usage::antigravity_get_conversation_token_detail,
@@ -2047,70 +2194,115 @@ pub fn run() {
         .build(context)
         .expect("error while building tauri application");
 
-    app.run(|app_handle, event| {
+    app.run(move |app_handle, event| {
         match &event {
+            // Ready runs on the acquiring thread, after Tauri creates the configured WebViews.
+            #[cfg(windows)]
+            RunEvent::Ready => drop(startup_guard.take()),
             RunEvent::WindowEvent {
                 label,
                 event: WindowEvent::Destroyed,
                 ..
             } if label == "main" => {
+                modules::process_memory::reset_main_webview_visibility_cache();
                 modules::floating_card_window::resume_requested_main_window_restore(app_handle);
             }
             RunEvent::ExitRequested { api, .. } => {
-                if modules::floating_card_window::should_keep_alive_after_main_window_destroyed()
-                    && !modules::app_lifecycle::is_shutdown_started()
-                {
-                    api.prevent_exit();
-                    modules::logger::log_info("[Window] 主窗口已销毁，应用继续在托盘运行");
-                } else {
-                    let first_shutdown = modules::app_lifecycle::begin_shutdown();
-                    let wait_for_native =
-                        first_shutdown && modules::codex_local_access::native_api_running();
-                    if wait_for_native {
+                use modules::app_lifecycle::ExitRequestDecision;
+
+                match modules::app_lifecycle::handle_exit_request(
+                    modules::floating_card_window::should_keep_alive_after_main_window_destroyed(),
+                    modules::codex_local_access::native_api_running(),
+                ) {
+                    ExitRequestDecision::KeepAliveInTray => {
                         api.prevent_exit();
-                        // An async timeout cannot preempt a synchronous filesystem/process probe.
-                        let watchdog_app = app_handle.clone();
-                        if let Err(error) = std::thread::Builder::new()
-                            .name("native-api-exit-watchdog".into())
-                            .spawn(move || {
-                                std::thread::sleep(std::time::Duration::from_secs(20));
-                                watchdog_app.exit(0);
-                            })
-                        {
-                            modules::logger::log_warn(&format!(
-                                "Unable to start API exit watchdog: {error}"
-                            ));
-                            app_handle.exit(0);
-                        }
+                        modules::logger::log_info("[Window] 主窗口已销毁，应用继续在托盘运行");
                     }
-                    if first_shutdown {
+                    ExitRequestDecision::PreventExitWhileDraining => {
+                        // Destroying the last WebviewWindow during gateway drain triggers a second
+                        // ExitRequested from Wry; keep the event loop alive until drain finishes.
+                        api.prevent_exit();
+                    }
+                    ExitRequestDecision::ProceedExitAlreadyCleaned => {}
+                    decision @ (ExitRequestDecision::BeginDrainAndPreventExit
+                    | ExitRequestDecision::ProceedExitWithCleanup) => {
+                        let wait_for_native =
+                            matches!(decision, ExitRequestDecision::BeginDrainAndPreventExit);
+                        let _ = modules::app_lifecycle::begin_shutdown();
+                        if wait_for_native {
+                            api.prevent_exit();
+                            // An async timeout cannot preempt a synchronous filesystem/process probe.
+                            let watchdog_app = app_handle.clone();
+                            if let Err(error) = std::thread::Builder::new()
+                                .name("native-api-exit-watchdog".into())
+                                .spawn(move || {
+                                    std::thread::sleep(std::time::Duration::from_secs(20));
+                                    modules::app_lifecycle::mark_exit_drain_complete();
+                                    watchdog_app.exit(0);
+                                })
+                            {
+                                modules::logger::log_warn(&format!(
+                                    "Unable to start API exit watchdog: {error}"
+                                ));
+                                modules::app_lifecycle::mark_exit_drain_complete();
+                                app_handle.exit(0);
+                            }
+                        }
                         if let Some(main) = app_handle.get_webview_window("main") {
                             modules::main_window_state::capture_and_save_main_window(&main);
                         }
                         commands::codex_instance::restore_mixed_model_profiles_for_app_exit();
-                    }
-                    modules::codex_app_injection::stop_all();
-                    modules::t3code_app_injection::stop_all();
-                    modules::antigravity_composer_status::stop_all();
-                    modules::codex_proxy_engine::shutdown_all();
-                    let app_to_exit = app_handle.clone();
-                    tauri::async_runtime::spawn(async move {
-                        if tokio::time::timeout(
-                            std::time::Duration::from_secs(20),
-                            modules::codex_local_access::shutdown_local_access_gateway_for_app_exit(
-                            ),
-                        )
-                        .await
-                        .is_err()
-                        {
-                            modules::logger::log_warn(
-                                "API service shutdown exceeded the exit deadline",
-                            );
-                        }
                         if wait_for_native {
-                            app_to_exit.exit(0);
+                            for (label, webview_window) in app_handle.webview_windows() {
+                                if let Err(err) = webview_window.destroy() {
+                                    modules::logger::log_warn(&format!(
+                                        "[Window] 退出阶段销毁窗口 {} 失败: {}",
+                                        label, err
+                                    ));
+                                }
+                            }
                         }
-                    });
+                        modules::codex_app_injection::stop_all();
+                        modules::t3code_app_injection::stop_all();
+                        modules::antigravity_composer_status::stop_all();
+                        modules::codex_proxy_engine::shutdown_all();
+                        let app_to_exit = app_handle.clone();
+                        tauri::async_runtime::spawn(async move {
+                            let previews = async {
+                                if !wait_for_native {
+                                    return;
+                                }
+                                match tokio::time::timeout(
+                                    std::time::Duration::from_secs(3),
+                                    modules::codex_pelican_preview::close_all(&app_to_exit),
+                                )
+                                .await
+                                {
+                                    Ok(Ok(())) => {}
+                                    Ok(Err(err)) => modules::logger::log_warn(&format!(
+                                        "[Window] Pelican preview exit cleanup failed: {err}"
+                                    )),
+                                    Err(_) => modules::logger::log_warn(
+                                        "[Window] Pelican preview exit cleanup timed out",
+                                    ),
+                                }
+                            };
+                            let gateway = tokio::time::timeout(
+                                std::time::Duration::from_secs(20),
+                                modules::codex_local_access::shutdown_local_access_gateway_for_app_exit(),
+                            );
+                            let (drained, ()) = tokio::join!(gateway, previews);
+                            if drained.is_err() {
+                                modules::logger::log_warn(
+                                    "API service shutdown exceeded the exit deadline",
+                                );
+                            }
+                            if wait_for_native {
+                                modules::app_lifecycle::mark_exit_drain_complete();
+                                app_to_exit.exit(0);
+                            }
+                        });
+                    }
                 }
             }
             RunEvent::Exit => {

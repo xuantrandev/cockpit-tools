@@ -1,11 +1,12 @@
+import { useMfaCountdown } from '../hooks/useMfaCountdown';
 import { loadSavedMfaRecords, subscribeMfaVault } from '../services/mfaRecoveryService';
 import { useEffect, useMemo, useState } from 'react';
 import { useTranslation } from 'react-i18next';
-import { Check, Copy, KeyRound } from 'lucide-react';
+import { Check, Copy, Eye, EyeOff, KeyRound } from 'lucide-react';
+import { isPrivacyModeEnabledByDefault, maskSensitiveValue, PRIVACY_MODE_CHANGED_EVENT } from '../utils/privacy';
 import { SingleSelectDropdown } from './SingleSelectDropdown';
 import {
   getMfaOtpToken,
-  getMfaTimeRemaining,
   type MfaRecord,
 } from '../utils/mfaVault';
 
@@ -26,10 +27,30 @@ export function MfaQuickCodeSelect({ className = '' }: MfaQuickCodeSelectProps) 
   const { t } = useTranslation();
   const [records, setRecords] = useState<MfaRecord[]>(() => loadSavedMfaRecords());
   const [selectedId, setSelectedId] = useState('');
-  const [timeRemaining, setTimeRemaining] = useState(() => getMfaTimeRemaining());
   const [copied, setCopied] = useState(false);
 
-  useEffect(() => subscribeMfaVault(() => setRecords(loadSavedMfaRecords())), []);
+  const [privateMode, setPrivateMode] = useState(isPrivacyModeEnabledByDefault);
+  const [revealedId, setRevealedId] = useState<string | null>(null);
+
+  useEffect(() => subscribeMfaVault(() => {
+    setRecords(loadSavedMfaRecords());
+    setRevealedId(null);
+  }), []);
+
+  useEffect(() => {
+    const sync = (event: Event) => {
+      setPrivateMode(event.type === PRIVACY_MODE_CHANGED_EVENT
+        ? (event as CustomEvent<boolean>).detail
+        : isPrivacyModeEnabledByDefault());
+      setRevealedId(null);
+    };
+    window.addEventListener(PRIVACY_MODE_CHANGED_EVENT, sync);
+    window.addEventListener('config-updated', sync);
+    return () => {
+      window.removeEventListener(PRIVACY_MODE_CHANGED_EVENT, sync);
+      window.removeEventListener('config-updated', sync);
+    };
+  }, []);
 
   useEffect(() => {
     if (records.length === 0) {
@@ -41,31 +62,29 @@ export function MfaQuickCodeSelect({ className = '' }: MfaQuickCodeSelectProps) 
     }
   }, [records, selectedId]);
 
-  useEffect(() => {
-    const timer = window.setInterval(() => {
-      setTimeRemaining(getMfaTimeRemaining());
-    }, 1000);
-    return () => window.clearInterval(timer);
-  }, []);
-
   const selectedRecord = useMemo(
     () => records.find((record) => record.id === selectedId) ?? records[0],
     [records, selectedId],
   );
 
+  const timeRemaining = useMfaCountdown(records.length > 0, selectedRecord?.secret);
   const token = selectedRecord ? getMfaOtpToken(selectedRecord.secret) : '';
   const isWarning = timeRemaining <= 5;
 
   const handleCopyCode = async () => {
-    if (!token) return;
+    const current = selectedRecord && getMfaOtpToken(selectedRecord.secret);
+    if (!current) return;
     try {
-      await navigator.clipboard.writeText(token);
+      await navigator.clipboard.writeText(current);
       setCopied(true);
       window.setTimeout(() => setCopied(false), 1200);
     } catch {}
   };
 
-  if (records.length === 0) return null;
+  if (!selectedRecord) return null;
+  const concealed = privateMode && revealedId !== selectedRecord.id;
+  const toggleLabel = t(concealed ? 'mfaQuick.show' : 'mfaQuick.hide');
+  const unnamed = t('mfaQuick.unnamedSecret');
 
   return (
     <section className={`mfa-quick-code-select ${className}`.trim()}>
@@ -83,17 +102,30 @@ export function MfaQuickCodeSelect({ className = '' }: MfaQuickCodeSelectProps) 
           className="mfa-quick-select-dropdown"
           menuMaxHeight={220}
           value={selectedRecord?.id ?? ''}
-          onChange={setSelectedId}
+          onChange={id => {
+            setRevealedId(null);
+            setSelectedId(id);
+            setCopied(false);
+          }}
           ariaLabel={t('mfaQuick.selectLabel', '选择 2FA 秘钥')}
-          options={records.map((record) => ({
+          options={records.map((record, index) => ({
             value: record.id,
-            label: formatMfaOption(record, t('mfaQuick.unnamedSecret', '未命名秘钥')),
+            label: privateMode
+              ? maskSensitiveValue(record.accountName, record.id !== revealedId) || `${unnamed} ${index + 1}`
+              : formatMfaOption(record, unnamed),
           }))}
         />
         <div className="mfa-quick-code-select__code" aria-live="polite">
           <span className={token ? '' : 'invalid'}>
-            {token || t('mfaQuick.invalidCode', '无效秘钥')}
+            {token ? (concealed ? '••••••' : token) : t('mfaQuick.invalidCode', '无效秘钥')}
           </span>
+          {privateMode && (
+            <button type="button" className="action-btn"
+              title={toggleLabel} aria-label={toggleLabel}
+              onClick={() => setRevealedId(concealed ? selectedRecord.id : null)}>
+              {concealed ? <Eye size={14} /> : <EyeOff size={14} />}
+            </button>
+          )}
           <button
             type="button"
             className="action-btn"

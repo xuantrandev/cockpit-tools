@@ -16,6 +16,27 @@ use super::super::{contract::*, start, Options};
 #[path = "request_fault_tests.rs"]
 mod request_fault_tests;
 
+#[test]
+fn rate_limit_cooldown_uses_a_bounded_recovery_window() {
+    let configured = Duration::from_secs(10);
+    assert_eq!(
+        recoverable_cooldown_wait_limit(configured, 429),
+        MAX_RECOVERABLE_RATE_LIMIT_WAIT
+    );
+    assert_eq!(
+        recoverable_cooldown_wait_limit(configured, 503),
+        configured
+    );
+    assert_eq!(
+        recoverable_cooldown_wait_limit(Duration::from_secs(1), 429),
+        Duration::from_secs(1)
+    );
+    assert_eq!(
+        recoverable_route_cooldown_wait_limit(configured),
+        MAX_RECOVERABLE_RATE_LIMIT_WAIT
+    );
+}
+
 #[tokio::test]
 async fn parity22_runtime_compact_cooldown_matches_default_go_conductor() {
     use std::sync::atomic::{AtomicUsize, Ordering};
@@ -143,10 +164,12 @@ impl Host for CooldownHost {
             let second = request.excluded_account_ids.iter().any(|id| id == "a");
             let account = if second { "b" } else { "a" };
             Ok(Route {
+                session_affinity: None,
                 continuity_account_id: None,
                 installation_profile: None,
                 official_authorization_revision: None,
                 official_registration_id: None,
+                client_tool_search: None,
                 official_fallback_registration_id: None,
                 official_fallback_authorization_revision: None,
                 authorization_scope_fingerprint: None,

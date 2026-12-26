@@ -1,3 +1,5 @@
+import { AccountGuide, EmptyGuide } from '../components/account-guide/AccountGuide';
+import { AccountCard } from '../components/platform/AccountAppearance';
 import { ExternalAuthorizationAction } from '../components/authorization/ExternalAuthorizationAction';
 import { AccountOverviewToolbar } from '../components/AccountOverviewToolbar';
 import { ProviderAccountProxyButton } from '../components/codex/ProviderAccountProxyButton';
@@ -47,11 +49,11 @@ import { usePlatformRuntimeSupport } from '../hooks/usePlatformRuntimeSupport';
 import { useProviderAccountsPage } from '../hooks/useProviderAccountsPage';
 import * as zedService from '../services/zedService';
 import { useZedAccountStore } from '../stores/useZedAccountStore';
+import { getZedPlanPresentation } from '../presentation/providerPlanBadge';
 import {
   getZedAccountDisplayEmail,
   getZedEditPredictionsMetrics,
   getZedPlanBadge,
-  getZedPlanTone,
   hasZedQuotaData,
   type ZedAccount,
 } from '../types/zed';
@@ -290,6 +292,7 @@ export function ZedAccountsPage() {
     showExportModal,
     closeExportModal,
     exportJsonContent,
+    exportBatch,
     exportJsonHidden,
     toggleExportJsonHidden,
     exportJsonCopied,
@@ -739,6 +742,7 @@ export function ZedAccountsPage() {
   const renderGridCards = (items: typeof filteredAccounts, groupKey?: string) =>
     items.map((account) => {
       const emailText = getZedAccountDisplayEmail(account);
+      const plan = getZedPlanPresentation(account);
       const cycleDisplay = resolveCycleDisplay(account);
       const usagePanel = buildUsagePanel(account);
       const accountTags = (account.tags || []).map((tag) => tag.trim()).filter(Boolean);
@@ -752,7 +756,7 @@ export function ZedAccountsPage() {
         : null;
 
       return (
-        <div
+        <AccountCard
           key={groupKey ? `${groupKey}-${account.id}` : account.id}
           className={`ghcp-account-card ${isCurrent ? 'current' : ''} ${isSelected ? 'selected' : ''}`}
         >
@@ -774,8 +778,8 @@ export function ZedAccountsPage() {
                 {t('common.shared.quota.queryFailed', '配额查询失败')}
               </span>
             )}
-            <span className={`tier-badge ${getZedPlanTone(account.plan_raw)}`}>
-              {getZedPlanBadge(account)}
+            <span className={`tier-badge ${plan.className}`} title={plan.label}>
+              {plan.label}
             </span>
           </div>
           <div className="provider-account-proxy-row">
@@ -808,7 +812,7 @@ export function ZedAccountsPage() {
             <div className="card-actions">
               <button
                 className="card-action-btn success"
-                onClick={() => handleInjectToVSCode?.(account.id)}
+                data-guide-use={account.id} onClick={() => handleInjectToVSCode?.(account.id)}
                 disabled={injecting === account.id}
                 title={
                   isCurrent
@@ -853,13 +857,14 @@ export function ZedAccountsPage() {
               </button>
             </div>
           </div>
-        </div>
+        </AccountCard>
       );
     });
 
   const renderTableRows = (items: typeof filteredAccounts, groupKey?: string) =>
     items.map((account) => {
       const emailText = getZedAccountDisplayEmail(account);
+      const plan = getZedPlanPresentation(account);
       const cycleDisplay = resolveCycleDisplay(account);
       const usagePanel = buildUsagePanel(account);
       const accountTags = (account.tags || []).map((tag) => tag.trim()).filter(Boolean);
@@ -916,8 +921,8 @@ export function ZedAccountsPage() {
             </div>
           </td>
           <td>
-            <span className={`tier-badge ${getZedPlanTone(account.plan_raw)}`}>
-              {getZedPlanBadge(account)}
+            <span className={`tier-badge ${plan.className}`} title={plan.label}>
+              {plan.label}
             </span>
           </td>
           <td>{renderUsagePanel(usagePanel, { compact: true })}</td>
@@ -926,7 +931,7 @@ export function ZedAccountsPage() {
             <div className="action-buttons">
               <button
                 className="action-btn success"
-                onClick={() => handleInjectToVSCode?.(account.id)}
+                data-guide-use={account.id} onClick={() => handleInjectToVSCode?.(account.id)}
                 disabled={injecting === account.id}
                 title={
                   isCurrent
@@ -1182,13 +1187,16 @@ export function ZedAccountsPage() {
         </div>
 
         <div className="toolbar-right">
-          <button
+          <button data-guide-add
             className="btn btn-primary icon-only"
             onClick={() => openAddModal('oauth')}
             title={t('zed.actions.addAccount', '登录 Zed')}
           >
             <Plus size={14} />
           </button>
+          <AccountGuide platform="zed" ready={page.guideReady}
+            accounts={accounts} currentId={currentAccountId} items={filteredAccounts} pagination={pagination}
+            open={showAddModal} close={closeAddModal} busy={addStatus === 'loading'} />
           <button
             className="btn btn-secondary icon-only"
             onClick={handleRefreshAll}
@@ -1271,6 +1279,7 @@ export function ZedAccountsPage() {
             <Plus size={16} />
             {t('common.shared.addAccount', '添加账号')}
           </button>
+          <EmptyGuide platform="zed" />
         </div>
       ) : filteredAccounts.length === 0 ? (
         <div className="empty-state">
@@ -1388,7 +1397,7 @@ export function ZedAccountsPage() {
               </button>
             </div>
 
-            <div className="modal-tabs">
+            <div data-guide-methods className="modal-tabs">
               <button
                 className={`modal-tab ${addTab === 'oauth' ? 'active' : ''}`}
                 onClick={() => openAddModal('oauth')}
@@ -1605,6 +1614,7 @@ export function ZedAccountsPage() {
       )}
 
       <ExportJsonModal
+        batch={exportBatch}
         isOpen={showExportModal}
         title={t('zed.actions.exportTitle', '导出 Zed 账号 JSON')}
         jsonContent={exportJsonContent}

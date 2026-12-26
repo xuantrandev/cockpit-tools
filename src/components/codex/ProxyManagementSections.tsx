@@ -20,6 +20,7 @@ import { getPlatformLabel, renderPlatformIcon } from '../../utils/platformMeta';
 import { proxySummary } from '../../utils/codexProxyPresentation';
 import { focusProxyAccount, PROXY_ACCOUNT_PLATFORMS, type ProxyAccountPlatform } from '../../utils/proxyManagementNavigation';
 import './ProxyManagementSections.css';
+import { Switch } from '../../components/ui/Switch';
 
 interface DefaultProxy {
   enabled: boolean;
@@ -102,12 +103,11 @@ export function GlobalProxySection() {
           <strong>{t('settings.network.proxyEnabled')}</strong>
           <p>{t('proxyManagement.defaultHint')}</p>
         </div>
-        <label className="switch">
-          <input type="checkbox" checked={draft.enabled} disabled={saving}
-            aria-label={t('settings.network.proxyEnabled')}
-            onChange={(event) => update({ enabled: event.target.checked })} />
-          <span className="slider" />
-        </label>
+        <Switch
+          checked={draft.enabled} disabled={saving}
+          aria-label={t('settings.network.proxyEnabled')}
+          onChange={(event) => update({ enabled: event.target.checked })}
+        />
       </div>
       {draft.enabled && (
         <>
@@ -224,14 +224,14 @@ function AntigravityProxyAccounts({ accountId }: { accountId?: string }) {
       <div className="proxy-management-account-list">
         {accounts.map((account) => {
           const badge = getAntigravityTierBadge(account.quota);
-          const name = resolveName({ id: account.id, email: account.email, account_name: account.name });
+          const email = resolveName({ id: account.id, email: account.email });
           const view = views[account.id];
           const mode = view?.error ? t('codex.proxy.modeStale') : view?.binding ? proxySummary(view.binding)
             : view?.legacyBound ? t('codex.proxy.legacyBoundHint') : t('proxyManagement.inheritsPlatform');
           return (
             <div className="proxy-management-account" key={account.id} aria-current={account.id === accountId || undefined}>
               <div className="proxy-management-identity">
-                <strong title={name}>{name}</strong>
+                <strong title={email}>{email}</strong>
                 <span className={`tier-badge ${badge.className}`} title={badge.rawTier || badge.label}>{badge.label}</span>
               </div>
               <span className="proxy-management-binding" title={mode}>{mode}</span>
@@ -250,25 +250,27 @@ function AntigravityProxyAccounts({ accountId }: { accountId?: string }) {
   );
 }
 
-export function ProxyPlatformAccounts({ platform = 'codex', accountId }: { platform?: ProxyAccountPlatform; accountId?: string }) {
+export function ProxyPlatformAccounts({ platform, accountId, onPlatformChange }: {
+  platform: ProxyAccountPlatform;
+  accountId?: string;
+  onPlatformChange: (platform: ProxyAccountPlatform) => void;
+}) {
   const { t } = useTranslation();
-  const [active, setActive] = useState(() => PROXY_ACCOUNT_PLATFORMS.includes(platform) ? platform : 'codex');
-  const selectedAccount = platform === active ? accountId : undefined;
   return (
     <>
       <div className="proxy-management-account-platforms">
-        <SingleSelectDropdown variant="compact" value={active} ariaLabel={t('floatingCard.selectPlatform')}
+        <SingleSelectDropdown variant="compact" value={platform} ariaLabel={t('floatingCard.selectPlatform')}
           options={PROXY_ACCOUNT_PLATFORMS.map((id) => ({
             value: id, label: getPlatformLabel(id, t), leadingIcon: renderPlatformIcon(id, 16),
           }))}
           onChange={(value) => {
             const next = PROXY_ACCOUNT_PLATFORMS.find((id) => id === value);
-            if (next) setActive(next);
+            if (next) onPlatformChange(next);
           }} />
       </div>
-      {active === 'codex' ? <CodexProxyAccountsPage /> : active === 'antigravity'
-        ? <AntigravityProxyAccounts accountId={selectedAccount} />
-        : <ProviderProxyAccounts key={active} platform={active} accountId={selectedAccount} />}
+      {platform === 'codex' ? <CodexProxyAccountsPage /> : platform === 'antigravity'
+        ? <AntigravityProxyAccounts accountId={accountId} />
+        : <ProviderProxyAccounts key={platform} platform={platform} accountId={accountId} />}
     </>
   );
 }

@@ -5,10 +5,7 @@ use crate::models::codex::{
     CodexApiProviderMode, CodexAppSpeed, CodexAuthFile, CodexAuthMode, CodexAuthTokens,
     CodexExperimentalModelDefinition, CodexJwtPayload, CodexQuickConfig, CodexTokens,
 };
-use crate::modules::apikey_fun_links::{
-    normalize_legacy_apikey_fun_url, APIKEY_FUN_LEGACY_PROVIDER_BASE_URL,
-    APIKEY_FUN_PROVIDER_BASE_URL,
-};
+use crate::modules::apikey_fun_links::normalize_legacy_apikey_fun_url;
 use crate::modules::{account, codex_oauth, logger};
 use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine};
 use ed25519_dalek::pkcs8::DecodePrivateKey;
@@ -43,8 +40,6 @@ const COCKPIT_API_LOGIN_PLAN_TYPE: &str = "Cockpit Api";
 const COCKPIT_API_DEFAULT_ACCOUNT_NAME: &str = "Codex API";
 const API_KEY_EMAIL_PREFIX: &str = "api-key";
 const API_KEY_AUTH_MODE: &str = "apikey";
-/// OAuth 账号 auth.json 的 auth_mode 取值，与官方 codex `AuthMode::Chatgpt` 序列化结果一致。
-const CODEX_AUTH_MODE_CHATGPT: &str = "chatgpt";
 const CODEX_ACCOUNT_TOMBSTONES_DIR: &str = "codex_account_tombstones";
 const CODEX_CONFIG_FILE_NAME: &str = "config.toml";
 const CODEX_CONFIG_CLI_AUTH_CREDENTIALS_STORE_KEY: &str = "cli_auth_credentials_store";
@@ -662,20 +657,7 @@ fn normalize_api_wire_api(value: Option<String>) -> Option<String> {
         .filter(|item| item == "responses" || item == "chat_completions" || item == "anthropic")
 }
 
-fn is_apikey_fun_base_url(raw: Option<&str>) -> bool {
-    let Some(actual) = normalize_api_base_url_for_match(raw) else {
-        return false;
-    };
-    [
-        APIKEY_FUN_PROVIDER_BASE_URL,
-        APIKEY_FUN_LEGACY_PROVIDER_BASE_URL,
-    ]
-    .iter()
-    .filter_map(|candidate| normalize_api_base_url_for_match(Some(*candidate)))
-    .any(|expected| actual == expected)
-}
-
-fn migrate_apikey_fun_base_url(account: &mut CodexAccount) -> bool {
+fn migrate_apikey_fun_account(account: &mut CodexAccount) -> bool {
     if !account.is_api_key_auth() {
         return false;
     }
@@ -690,23 +672,6 @@ fn migrate_apikey_fun_base_url(account: &mut CodexAccount) -> bool {
     }
     account.api_base_url = Some(next);
     true
-}
-
-fn migrate_apikey_fun_wire_api(account: &mut CodexAccount) -> bool {
-    if !account.is_api_key_auth() || !is_apikey_fun_base_url(account.api_base_url.as_deref()) {
-        return false;
-    }
-    if account.api_wire_api.as_deref() != Some("chat_completions") {
-        return false;
-    }
-    account.api_wire_api = Some("responses".to_string());
-    true
-}
-
-fn migrate_apikey_fun_account(account: &mut CodexAccount) -> bool {
-    let migrated_base_url = migrate_apikey_fun_base_url(account);
-    let migrated_wire_api = migrate_apikey_fun_wire_api(account);
-    migrated_base_url || migrated_wire_api
 }
 
 pub(crate) fn sync_sponsor_base_urls(
@@ -2317,6 +2282,10 @@ pub(crate) fn normalize_api_model_context_windows(
     next
 }
 
+fn normalize_responses_tools(value: Option<String>) -> Option<String> {
+    value.filter(|s| matches!(s.as_str(), "search" | "code_mode_only"))
+}
+
 fn apply_api_key_fields(
     account: &mut CodexAccount,
     api_key: &str,
@@ -2330,6 +2299,7 @@ fn apply_api_key_fields(
     api_vision_routing_model: Option<String>,
     api_model_context_windows: Option<HashMap<String, i64>>,
     api_auth_scheme: Option<String>,
+    api_responses_tools: Option<String>,
 ) {
     let is_cockpit_api = provider_config
         .provider_id
@@ -2343,6 +2313,11 @@ fn apply_api_key_fields(
         API_KEY_LOGIN_PLAN_TYPE
     };
 
+    if api_responses_tools.is_some() || account.openai_api_key.as_deref() != Some(api_key)
+        || account.api_base_url != provider_config.base_url
+    {
+        account.api_responses_tools = normalize_responses_tools(api_responses_tools);
+    }
     account.auth_mode = CodexAuthMode::Apikey;
     account.agent_identity = None;
     account.openai_api_key = Some(api_key.to_string());

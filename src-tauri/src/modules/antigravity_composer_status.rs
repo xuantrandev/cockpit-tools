@@ -301,7 +301,10 @@ async fn wait_for_desktop_account(
     port: impl Fn() -> Option<u16>,
     email: &str,
 ) -> Result<(), String> {
-    let client = Client::builder().no_proxy().build().map_err(|error| error.to_string())?;
+    let client = Client::builder()
+        .no_proxy()
+        .build()
+        .map_err(|error| error.to_string())?;
     let expression = format!(
         "({})({})",
         include_str!("antigravity_desktop_readiness.js"),
@@ -314,7 +317,7 @@ async fn wait_for_desktop_account(
                 if let Some(targets) = app_cdp::query_targets(&client, port, is_chat_target).await {
                     for target in &targets {
                         if let Some(status) =
-                            app_cdp::evaluate_target::<String>(target, &expression, true).await
+                            evaluate_on_hub::<String>(target, &expression, true).await
                         {
                             if status == "ready" {
                                 return;
@@ -328,6 +331,13 @@ async fn wait_for_desktop_account(
         }
     })
     .await;
+    let state = match (ready.is_ok(), observed.as_deref()) {
+        (true, _) => "match",
+        (_, Some("mismatch")) => "mismatch",
+        (_, Some("unauthorized")) => "unauthorized",
+        _ => "not_ready",
+    };
+    logger::log_info(&format!("[AG Switch] stage=desktop_readiness login={state}"));
     ready.map_err(|_| {
         let reason = match observed.as_deref() {
             Some("mismatch") => "客户端登录账号与目标账号不一致",
@@ -358,7 +368,9 @@ fn start_attachment(profile: &str, port: u16) {
         profile.to_owned(),
         Attachment {
             port,
-            task: tauri::async_runtime::spawn(attach(port, initial_account_id)),
+            task: tauri::async_runtime::spawn(attach(
+                port, initial_account_id, crate::modules::antigravity_switch_diagnostics::current(),
+            )),
         },
     );
 }
@@ -403,9 +415,11 @@ pub fn stop_all() {
                     else {
                         return;
                     };
-                    futures_util::future::join_all(targets.iter().map(|target| {
-                        app_cdp::evaluate_target::<bool>(target, DISPOSE_SCRIPT, false)
-                    }))
+                    futures_util::future::join_all(
+                        targets
+                            .iter()
+                            .map(|target| evaluate_on_hub::<bool>(target, DISPOSE_SCRIPT, false)),
+                    )
                     .await;
                 }
             }))
@@ -422,11 +436,25 @@ fn is_chat_target(target: &app_cdp::CdpTarget) -> bool {
     target.target_type.as_deref() == Some("page")
         && target.url.as_deref().is_some_and(|raw| {
             reqwest::Url::parse(raw).is_ok_and(|url| {
-                url.scheme() == "https"
+                matches!(url.scheme(), "https" | "http")
+                    && url.username().is_empty()
+                    && url.password().is_none()
                     && url.host_str() == Some("127.0.0.1")
-                    && url.port().is_some()
+                    && url.port().is_some_and(|port| port != 0)
             })
         })
+}
+
+// A target can navigate between discovery and evaluation. Check the live page in
+// the same evaluation as the script, including readiness, refresh and cleanup.
+async fn evaluate_on_hub<T: serde::de::DeserializeOwned>(
+    target: &app_cdp::CdpTarget,
+    script: &str,
+    await_promise: bool,
+) -> Option<T> {
+    let is_hub = include_str!("antigravity_hub_page.js");
+    let guarded = format!("if (({is_hub})()) {{\n{script}\n}}");
+    app_cdp::evaluate_target(target, &guarded, await_promise).await
 }
 
 #[derive(serde::Deserialize)]
@@ -455,6 +483,7 @@ impl RawComposerQuotaSnapshot {
 async fn process_cdp_quota_snapshot(
     attachment_id: u64,
     raw: RawComposerQuotaSnapshot,
+    switch_id: Option<u64>,
     attached_account_id: Option<String>,
     last_auto_switch_eval_ms: &mut i64,
 ) {
@@ -468,6 +497,11 @@ async fn process_cdp_quota_snapshot(
     let complete = parsed.complete && snapshot_age_ms < QUOTA_SYNC_ACTIVE_TTL.as_millis() as i64;
     if !complete {
         clear_live_quota_sync(attachment_id);
+    }
+    if complete {
+        if let (Some(id), Some(email)) = (switch_id, parsed.email.as_deref()) {
+            crate::modules::antigravity_switch_diagnostics::client_snapshot(id, email);
+        }
     }
     let email_for_sync = parsed.email;
     let quota_for_sync = parsed.quota;
@@ -572,7 +606,19 @@ async fn process_cdp_quota_snapshot(
     }
 }
 
-async fn attach(port: u16, attached_account_id: Option<String>) {
+// Only accept known codes from the client. Never log arbitrary CDP output.
+fn preference_restriction(value: &str) -> Option<(&str, &str)> {
+    let (state, reason) = value.split_once(':')?;
+    if matches!(state, "permission_restricted" | "restricted")
+        && matches!(reason, "preset_disabled" | "option_disallowed" | "sandbox_unsupported" | "sandbox_unknown")
+    {
+        Some((state, reason))
+    } else {
+        None
+    }
+}
+
+async fn attach(port: u16, attached_account_id: Option<String>, switch_id: Option<u64>) {
     let Ok(client) = Client::builder().no_proxy().build() else {
         return;
     };
@@ -627,7 +673,7 @@ async fn attach(port: u16, attached_account_id: Option<String>) {
                 .map(std::slice::from_ref)
                 .unwrap_or(&targets);
             for target in candidates {
-                match app_cdp::evaluate_target::<String>(target, &expression, false)
+                match evaluate_on_hub::<String>(target, &expression, false)
                     .await
                     .as_deref()
                 {
@@ -638,6 +684,16 @@ async fn attach(port: u16, attached_account_id: Option<String>) {
                     Some("applied") => {
                         preferences_pending = false;
                         break;
+                    }
+                    Some(value) if value.contains(':') => {
+                        if let Some((state, reason)) = preference_restriction(value) {
+                            let run = switch_id.map(|id| format!(" run={id}")).unwrap_or_default();
+                            logger::log_warn(&format!(
+                                "[Antigravity Preferences]{run} status={state} reason={reason}"
+                            ));
+                            preferences_pending = false;
+                            break;
+                        }
                     }
                     Some(
                         status @ ("restricted"
@@ -676,22 +732,22 @@ async fn attach(port: u16, attached_account_id: Option<String>) {
             "window.__cockpitAntigravityComposer?.quotaSnapshot?.({last_quota_snapshot_at}) ?? null"
         );
         let results = futures_util::future::join_all(targets.iter().map(|target| async {
-            let (status_ready, language_ready) =
-                app_cdp::evaluate_target::<(bool, bool)>(target, &refresh, false)
-                    .await
-                    .unwrap_or_default();
+            let Some((status_ready, language_ready)) =
+                evaluate_on_hub::<(bool, bool)>(target, &refresh, false).await
+            else {
+                // Skip previews and navigating pages before sending the install scripts.
+                return (false, None);
+            };
             let status_ready = if let Some(script) = install.as_deref() {
-                status_ready
-                    || app_cdp::evaluate_target::<bool>(target, script, false).await == Some(true)
+                status_ready || evaluate_on_hub::<bool>(target, script, false).await == Some(true)
             } else {
                 false
             };
             if !language_ready && chinese_enabled {
-                app_cdp::evaluate_target::<bool>(target, LOCALIZATION_SCRIPT, false).await;
+                evaluate_on_hub::<bool>(target, LOCALIZATION_SCRIPT, false).await;
             }
             let snapshot = if status_ready {
-                app_cdp::evaluate_target::<RawComposerQuotaSnapshot>(target, &snapshot_expr, false)
-                    .await
+                evaluate_on_hub::<RawComposerQuotaSnapshot>(target, &snapshot_expr, false).await
             } else {
                 None
             };
@@ -718,6 +774,7 @@ async fn attach(port: u16, attached_account_id: Option<String>) {
                 process_cdp_quota_snapshot(
                     attachment_id,
                     snapshot,
+                    switch_id,
                     attached_account_id.clone(),
                     &mut last_auto_switch_eval_ms,
                 )
@@ -762,6 +819,36 @@ fn build_script(settings: &serde_json::Value) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn preference_status_only_accepts_known_reasons() {
+        assert!(super::preference_restriction("permission_restricted:preset_disabled").is_some());
+        assert!(super::preference_restriction("restricted:sandbox_unknown").is_some());
+        assert!(super::preference_restriction("permission_restricted:secret@example.org").is_none());
+        assert!(super::preference_restriction("restricted:option_disallowed\nsecret").is_none());
+    }
+
+    #[test]
+    fn chat_targets_accept_both_hub_origins_and_require_a_local_page() {
+        let matches = |kind: &str, url: &str| {
+            let target = serde_json::from_value(json!({ "type": kind, "url": url })).unwrap();
+            is_chat_target(&target)
+        };
+        assert!(matches("page", "https://127.0.0.1:43210/"));
+        assert!(matches("page", "http://127.0.0.1:54321/c/example?tab=chat"));
+        assert!(!matches("webview", "http://127.0.0.1:54321/"));
+        for url in [
+            "http://127.0.0.1/",
+            "https://127.0.0.1:0/",
+            "http://localhost:54321/",
+            "http://127.0.0.1.example.org:54321/",
+            "http://user@127.0.0.1:54321/",
+            "ws://127.0.0.1:54321/",
+            "about:blank",
+        ] {
+            assert!(!matches("page", url), "{url}");
+        }
+    }
 
     #[test]
     fn only_fresh_complete_cdp_snapshots_qualify_to_pause_refresh() {

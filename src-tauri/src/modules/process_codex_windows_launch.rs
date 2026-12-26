@@ -54,53 +54,13 @@ fn codex_package_hint_from_manifest(path: &Path, text: &str) -> Option<CodexRegi
     })
 }
 
-#[cfg(target_os = "windows")]
+#[cfg(any(target_os = "windows", test))]
 fn codex_manifest_app_id(root: &Path, path: &Path, text: &str) -> Option<String> {
-    use quick_xml::{events::Event, Reader};
-    let root = root.to_string_lossy();
     let expected = normalized_windows_path_text(path);
-    let mut reader = Reader::from_str(text);
-    let mut matched = None;
-    loop {
-        match reader.read_event().ok()? {
-            Event::Start(element) | Event::Empty(element)
-                if element.local_name().as_ref() == b"Application" =>
-            {
-                let mut id = None;
-                let mut executable = None;
-                for attribute in element.attributes() {
-                    let attribute = attribute.ok()?;
-                    let value = attribute.decode_and_unescape_value(reader.decoder()).ok()?;
-                    match attribute.key.as_ref() {
-                        b"Id" => id = Some(value.into_owned()),
-                        b"Executable" => executable = Some(value.into_owned()),
-                        _ => {}
-                    }
-                }
-                if let (Some(app_id), Some(relative)) = (id, executable) {
-                    if relative.contains(':')
-                        || relative.starts_with(['/', '\\'])
-                        || relative.split(['/', '\\']).any(|part| part == "..")
-                    {
-                        continue;
-                    }
-                    let candidate =
-                        PathBuf::from(format!(r"{}\{}", root, relative.replace('/', "\\")));
-                    if normalized_windows_path_text(&candidate) == expected
-                        && is_chatgpt_store_gui_exe(&candidate)
-                        && !app_id.trim().is_empty()
-                    {
-                        if matched.is_some() {
-                            return None;
-                        }
-                        matched = Some(app_id);
-                    }
-                }
-            }
-            Event::Eof => return matched,
-            _ => {}
-        }
-    }
+    codex_manifest_gui_entry(text, |relative| {
+        normalized_windows_path_text(&root.join(relative)) == expected
+    })
+    .map(|(id, _)| id)
 }
 
 #[cfg(target_os = "windows")]
@@ -214,6 +174,7 @@ foreach ($pkg in $packages) {{
   if (-not $exactRoot -and (-not $storeFamily -or $pkg.PackageFamilyName -ine $storeFamily)) {{ continue }}
   $manifest = Get-AppxPackageManifest -Package $pkg -ErrorAction Stop
   foreach ($application in $manifest.Package.Applications.Application) {{
+    if ($application.Id -ieq '{companion_id}') {{ continue }}
     $relative = [string]$application.Executable
     if (-not $relative -or [IO.Path]::IsPathRooted($relative)) {{ continue }}
     $candidate = [IO.Path]::GetFullPath((Join-Path $root $relative))
@@ -231,6 +192,7 @@ if ($matches.Count -eq 1) {{ $payload = $matches[0] | ConvertTo-Json -Compress }
 Write-Output ('{result_prefix}' + $payload)"#,
         exe = escape_powershell_single_quoted(&launch_path.to_string_lossy()),
         result_prefix = CODEX_REGISTRATION_RESULT_PREFIX,
+        companion_id = CODEX_SKYDIVE_APP_ID,
         package_query = codex_store_package_family_from_path(launch_path)
             .map(|family| format!(
                 "Get-AppxPackage -Name '{}' -ErrorAction Stop",
@@ -363,8 +325,8 @@ fn codex_package_launch_request(
     app_user_data_dir: Option<&Path>,
     extra_args: &[String],
     env: &[(String, String)],
-    result_path: PathBuf,
-    nonce: String,
+    desktop_cli: Option<&Path>,
+    receipt: &codex_package_launcher::PendingReceipt,
 ) -> codex_package_launcher::LaunchRequest {
     codex_package_launcher::LaunchRequest {
         family_name: package.family_name.clone(),
@@ -374,8 +336,9 @@ fn codex_package_launch_request(
         env: env.to_vec(),
         codex_home: codex_home.map(str::to_string),
         app_user_data_dir: app_user_data_dir.map(|path| path.to_string_lossy().into_owned()),
-        result_path,
-        nonce,
+        desktop_cli: desktop_cli.map(Path::to_path_buf),
+        result_path: receipt.path.clone(),
+        nonce: receipt.nonce.clone(),
         verify_only: false,
     }
 }
@@ -438,6 +401,7 @@ fn launch_codex_via_package_identity(
         Some(app_user_data_dir),
         extra_args,
         &env,
+        None,
     )
     .map_err(|error| match error.strip_prefix(CODEX_PACKAGE_CLIENT_NOT_CREATED) {
         Some(message) => message.to_owned(),
@@ -452,6 +416,7 @@ fn run_codex_package_activation(
     app_user_data_dir: Option<&Path>,
     extra_args: &[String],
     env: &[(String, String)],
+    desktop_cli: Option<&Path>,
 ) -> Result<u32, String> {
     use codex_package_launcher::PendingReceipt;
     let helper = process_codex_windows_vcruntime::prepare_package_helper()?;
@@ -462,8 +427,8 @@ fn run_codex_package_activation(
         app_user_data_dir,
         extra_args,
         env,
-        receipt.path.clone(),
-        receipt.nonce.clone(),
+        desktop_cli,
+        &receipt,
     );
     let script = build_codex_package_activation_script(&request, &helper.path)?;
     let started = Instant::now();
@@ -742,4 +707,90 @@ fn launch_windows_codex_managed_instance(
     Err(format!("CODEX_START_CONFIRMATION_UNCERTAIN:{}", serde_json::json!({
         "beforePids": before, "reason": last_error
     })))
+}
+
+#[cfg(test)]
+mod codex_store_manifest_tests {
+    use super::*;
+
+    const ROOT: &str =
+        r"C:\Program Files\WindowsApps\OpenAI.Codex_26.1215.4371.0_x64__2p2nqsd0c76g0";
+    const APP: &str = r#"<Application Id="App" Executable="app/ChatGPT.exe" EntryPoint="Windows.FullTrustApplication"/>"#;
+    const SKYDIVE: &str = r#"<Application Id="Skydive" Executable="app/ChatGPT.exe" EntryPoint="Windows.FullTrustApplication" uap10:Parameters="--open-skydive"/>"#;
+
+    fn manifest(apps: &str) -> String {
+        format!(
+            r#"<Package xmlns:uap10="http://schemas.microsoft.com/appx/manifest/uap/windows10/10"><Applications>{apps}</Applications></Package>"#
+        )
+    }
+
+    fn id(xml: &str) -> Option<String> {
+        codex_manifest_app_id(
+            Path::new(ROOT),
+            &Path::new(ROOT).join("app/ChatGPT.exe"),
+            xml,
+        )
+    }
+
+    #[test]
+    fn shared_chatgpt_executable_resolves_to_main_app_in_either_order() {
+        for apps in [format!("{APP}{SKYDIVE}"), format!("{SKYDIVE}{APP}")] {
+            let xml = manifest(&apps);
+            assert_eq!(
+                appx_manifest_gui_executable_from_text(&xml).as_deref(),
+                Some("app/ChatGPT.exe")
+            );
+            assert_eq!(id(&xml).as_deref(), Some("App"));
+        }
+    }
+
+    #[cfg(target_os = "windows")]
+    #[test]
+    fn registered_probe_selects_main_entry_after_store_update() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = dir.path().join("WindowsApps");
+        let current = store.join("OpenAI.Codex_26.1215.4371.0_x64__2p2nqsd0c76g0");
+        let old = store.join("OpenAI.Codex_26.1215.2850.0_x64__2p2nqsd0c76g0");
+        let exe = current.join(r"app\ChatGPT.exe");
+        std::fs::create_dir_all(exe.parent().unwrap()).unwrap();
+        std::fs::write(&exe, []).unwrap();
+        // Substitute only the two Store cmdlets. Exercise the emitted PowerShell,
+        // including path matching and the ambiguity check, without activating an app.
+        let fixture = format!(
+            r#"function Get-AppxPackage {{
+  [pscustomobject]@{{ InstallLocation='{root}'; PackageFamilyName='OpenAI.Codex_2p2nqsd0c76g0'; Version='26.1215.4371.0' }}
+}}
+function Get-AppxPackageManifest {{ [xml]'{xml}' }}"#,
+            root = escape_powershell_single_quoted(&current.to_string_lossy()),
+            xml = manifest(&format!("{SKYDIVE}{APP}")),
+        );
+        for path in [exe.clone(), old.join(r"app\ChatGPT.exe")] {
+            let probe = build_codex_registered_launch_probe(&path);
+            let output = codex_launch_powershell_output(&format!("{fixture}\n{probe}")).unwrap();
+            let launch = parse_codex_registered_launch(&output).unwrap().unwrap();
+            assert_eq!(launch.app_id, "App");
+            assert_eq!(Path::new(&launch.executable), exe);
+        }
+    }
+
+    #[test]
+    fn preserves_older_ids_and_rejects_unresolved_duplicates_or_wrong_paths() {
+        let older = r#"<Application Id="Desktop" Executable="App\CHATGPT.EXE"/>"#;
+        assert_eq!(id(&manifest(older)).as_deref(), Some("Desktop"));
+        let conflict = manifest(&format!("{APP}{older}"));
+        assert!(id(&conflict).is_none());
+        assert!(appx_manifest_gui_executable_from_text(&conflict).is_none());
+        for entry in [
+            SKYDIVE,
+            r#"<Application Id="App" Executable="../app/ChatGPT.exe"/>"#,
+            r#"<Application Id="App" Executable="app/resources/codex.exe"/>"#,
+        ] {
+            assert!(id(&manifest(entry)).is_none());
+            assert!(appx_manifest_gui_executable_from_text(&manifest(entry)).is_none());
+        }
+        assert!(id(&manifest(
+            r#"<Application Id="App" Executable="other/ChatGPT.exe"/>"#
+        ))
+        .is_none());
+    }
 }

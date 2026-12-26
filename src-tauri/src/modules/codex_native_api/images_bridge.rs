@@ -38,7 +38,7 @@ pub(crate) async fn responses(
             return Err(error);
         }
     };
-    let route_request = ImageRouteRequest {
+    let mut route_request = ImageRouteRequest {
         model: request.model.clone(),
         responses_model: input
             .body
@@ -57,7 +57,10 @@ pub(crate) async fn responses(
     };
     let selected = super::super::execution::within(
         &state,
-        state.host.image_route(&input.caller, route_request.clone()),
+        route_request.select_initial_source(
+            state.host.as_ref(), &input.caller,
+            super::super::mapping::local_quota_replay_is_portable(&input.headers, &input.body),
+        ),
     )
     .await;
     let selected = match selected {
@@ -70,6 +73,9 @@ pub(crate) async fn responses(
     if selected.route.chatgpt {
         return http::dispatch_selected(state, input, selected, route_request).await;
     }
+    // External Images has its own transport, source permits and retry policy.
+    // Never retain a Responses preparation slot through its output stream.
+    input.tracker.large_upload = None;
     if let Err(error) = super::super::reasoning_policy::check_external_images(
         &state, &input.caller, &input.body,
     ).await {
@@ -322,7 +328,7 @@ fn prepare_request(body: &Value) -> Result<ImageRequest, ServiceError> {
     )
 }
 
-fn external_history_is_opaque(body: &Value, headers: &axum::http::HeaderMap) -> bool {
+pub(super) fn external_history_is_opaque(body: &Value, headers: &axum::http::HeaderMap) -> bool {
     fn opaque(value: &Value) -> bool {
         match value {
             Value::Object(object) => {

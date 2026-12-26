@@ -1,6 +1,7 @@
 use serde::Serialize;
 use std::collections::BTreeMap;
 use std::path::Path;
+#[cfg(not(target_os = "linux"))]
 use std::process::Command;
 use std::time::Instant;
 use tauri::AppHandle;
@@ -10,6 +11,9 @@ use crate::models::claude::{
     ClaudeDesktopGatewayModelsResult, ClaudeDesktopLoginStartResponse,
 };
 use crate::modules::{claude_account, logger};
+
+#[path = "claude_login_ip.rs"]
+pub mod login_ip;
 
 #[cfg(not(target_os = "windows"))]
 pub(crate) fn posix_shell_quote(value: &str) -> String {
@@ -256,18 +260,20 @@ pub(crate) fn execute_claude_cli_command(
 
     #[cfg(target_os = "linux")]
     {
+        use crate::commands::linux_terminal::command as terminal_command;
+
         let shell_command = format!("{}; exec bash", command);
         let mut cmd = if terminal == "system" || terminal.is_empty() {
-            Command::new("x-terminal-emulator")
+            terminal_command("x-terminal-emulator")
         } else {
-            Command::new(&terminal)
+            terminal_command(&terminal)
         };
 
         cmd.args(["-e", "bash", "-lc", &shell_command])
             .spawn()
             .or_else(|_| {
                 if terminal == "system" || terminal.is_empty() {
-                    Command::new("gnome-terminal")
+                    terminal_command("gnome-terminal")
                         .args(["--", "bash", "-lc", &shell_command])
                         .spawn()
                 } else {
@@ -279,7 +285,7 @@ pub(crate) fn execute_claude_cli_command(
             })
             .or_else(|_| {
                 if terminal == "system" || terminal.is_empty() {
-                    Command::new("konsole")
+                    terminal_command("konsole")
                         .args(["-e", "bash", "-lc", &shell_command])
                         .spawn()
                 } else {
@@ -289,7 +295,7 @@ pub(crate) fn execute_claude_cli_command(
                     ))
                 }
             })
-            .or_else(|_| Command::new("sh").args(["-lc", command]).spawn())
+            .or_else(|_| terminal_command("sh").args(["-lc", command]).spawn())
             .map_err(|e| format!("执行 Claude CLI 命令失败: {}", e))?;
         return Ok("已执行 Claude CLI 命令".to_string());
     }
@@ -367,10 +373,14 @@ pub async fn claude_get_desktop_login_component_storage(
 pub async fn import_claude_from_json(
     app: AppHandle,
     json_content: String,
-) -> Result<Vec<ClaudeAccount>, String> {
-    let accounts = claude_account::import_from_json(&json_content)?;
-    let _ = crate::modules::tray::update_tray_menu(&app);
-    Ok(accounts)
+) -> Result<claude_account::ClaudeJsonImportResult, String> {
+    let result = tauri::async_runtime::spawn_blocking(move || claude_account::import_from_json(&json_content))
+        .await
+        .map_err(|error| error.to_string())??;
+    if !result.imported.is_empty() {
+        let _ = crate::modules::tray::update_tray_menu(&app);
+    }
+    Ok(result)
 }
 
 #[tauri::command]
@@ -595,8 +605,15 @@ pub async fn claude_open_verification_window(account_id: String) -> Result<(), S
 }
 
 #[tauri::command]
-pub fn export_claude_accounts(account_ids: Vec<String>) -> Result<String, String> {
-    claude_account::export_accounts(&account_ids)
+pub async fn export_claude_accounts(
+    account_ids: Vec<String>,
+    include_report: Option<bool>,
+) -> Result<crate::modules::account_export::Response, String> {
+    tokio::task::spawn_blocking(move || {
+        claude_account::export_accounts(&account_ids)?.response(include_report.unwrap_or(false))
+    })
+    .await
+    .map_err(|error| error.to_string())?
 }
 
 #[tauri::command]
@@ -798,7 +815,11 @@ fn switch_claude_account_impl(account_id: String) -> Result<String, String> {
         None
     };
     let sync_warning = claude_account::inject_to_claude(&account_id)?;
-    claude_account::touch_last_used(&account_id)?;
+    crate::modules::provider_current_state::record_switch_time(
+        "Claude",
+        &account_id,
+        claude_account::touch_last_used,
+    );
     let current_platform = if matches!(
         account.auth_mode,
         ClaudeAuthMode::DesktopOAuth | ClaudeAuthMode::DesktopGateway

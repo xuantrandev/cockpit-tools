@@ -81,7 +81,8 @@ fn normalize_api_base_url(value: Option<&str>) -> Result<Option<String>, String>
     if parsed.query().is_some() || parsed.fragment().is_some() {
         return Err("第三方 API Base URL 不能包含查询参数或片段".to_string());
     }
-    Ok(Some(value.trim_end_matches('/').to_string()))
+    Ok(Some(crate::modules::apikey_fun_links::resolve(&value)
+        .unwrap_or_else(|| value.trim_end_matches('/').to_string())))
 }
 
 fn validate_api_provider_config(
@@ -314,7 +315,15 @@ fn save_index(index: &GrokAccountIndex) -> Result<(), String> {
 
 pub fn load_account(account_id: &str) -> Option<GrokAccount> {
     let path = account_path(account_id).ok()?;
-    load_account_from_path(&path, account_id)
+    load_account_from_path(&path, account_id).map(resolve_relay_account)
+}
+
+// Resolve at read time so a route change preserves the original profile ID.
+fn resolve_relay_account(mut account: GrokAccount) -> GrokAccount {
+    if let Some(next) = account.api_base_url.as_deref().and_then(crate::modules::apikey_fun_links::resolve) {
+        account.api_base_url = Some(next);
+    }
+    account
 }
 
 fn write_account_content_to_path(path: &Path, account: &GrokAccount) -> Result<(), String> {
@@ -470,6 +479,15 @@ fn is_known_test_fixture(account: &GrokAccount) -> bool {
         && account.last_used == 1
 }
 
+pub(super) fn read_indexed_account_view(id: &str) -> Option<GrokAccountView> {
+    let root = data_dir().ok()?;
+    let path = root
+        .join(ACCOUNTS_DIR)
+        .join(format!("{}.json", normalize_id(id).ok()?));
+    let account = read_account_for_index(&path, &root).ok()?;
+    (!is_known_test_fixture(&account)).then(|| GrokAccountView::from(&account))
+}
+
 fn read_account_for_index(path: &Path, root: &Path) -> Result<GrokAccount, String> {
     let key = root.join("secure-account-storage.key");
     let read = |source: &Path| {
@@ -492,7 +510,7 @@ fn read_account_for_index(path: &Path, root: &Path) -> Result<GrokAccount, Strin
             path.display()
         ));
     }
-    Ok(account)
+    Ok(resolve_relay_account(account))
 }
 
 fn rebuild_index_from_details_at(details_dir: &Path) -> Result<GrokAccountIndex, String> {
@@ -1522,16 +1540,12 @@ pub fn import_from_json(content: &str) -> Result<Vec<GrokAccountView>, String> {
 }
 
 /// 导出完整账号 JSON（含凭据），可再导入恢复；与 Codex / WorkBuddy 等平台一致。
-pub fn export_accounts(account_ids: &[String]) -> Result<String, String> {
-    let accounts: Vec<GrokAccount> = account_ids
-        .iter()
-        .filter_map(|id| load_account(id))
-        .collect();
-    if accounts.is_empty() {
-        return Err("没有可导出的 Grok 账号".to_string());
-    }
-    serde_json::to_string_pretty(&accounts)
-        .map_err(|error| format!("序列化 Grok 导出失败: {}", error))
+pub fn export_accounts(
+    account_ids: &[String],
+) -> Result<crate::modules::account_export::Report, String> {
+    crate::modules::account_export::collect(account_ids, load_account, |account| {
+        (&account.id, true)
+    })
 }
 
 pub fn remove_account(account_id: &str) -> Result<(), String> {

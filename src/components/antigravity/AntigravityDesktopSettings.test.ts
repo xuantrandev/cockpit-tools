@@ -13,6 +13,7 @@ type ViewProps = {
   children?: ReactNode;
   'aria-label'?: string;
   checked?: boolean;
+  title?: string;
   role?: string;
   message?: string;
   onClick?: () => void;
@@ -104,8 +105,28 @@ for (const variant of ['overview', 'general', 'quick'] as const) {
   });
 }
 
+test('neither settings entry reads or writes the retired quota policy', () => {
+  const { harness } = setupVisibility();
+  const { AntigravityDesktopSettingsFields, readAntigravityDesktopSettings } = harness.exports;
+  assert.equal('antigravity_quota_agy_only' in readAntigravityDesktopSettings({}), false);
+  for (const variant of ['general', 'quick'] as const) {
+    let updates: Record<string, unknown> = {};
+    const view = harness.render(() => AntigravityDesktopSettingsFields({
+      settings: readAntigravityDesktopSettings({ antigravity_quota_agy_only: true }),
+      onChange: (patch: Record<string, unknown>) => { updates = patch; },
+      variant,
+    }));
+    const toggle = findView(view, props => props['aria-label'] === 'antigravityLaunch.quotaAgyOnly');
+    assert.ok(!toggle);
+    const restore = findView(view, props => props.title === 'antigravityLaunch.restoreDesktopDefaults');
+    assert.ok(restore?.onClick);
+    restore.onClick();
+    assert.equal('antigravity_quota_agy_only' in updates, false);
+  }
+});
+
 test('both settings entries wire the desktop language field and the same quota polling hint', () => {
-  const general = readFileSync(new URL('../../pages/SettingsGeneralPanel.tsx', import.meta.url), 'utf8');
+  const general = readFileSync(new URL('../../pages/settings/SettingsPlatformsPanel.tsx', import.meta.url), 'utf8');
   const quick = readFileSync(new URL('../QuickSettingsPopover.tsx', import.meta.url), 'utf8');
   assert.match(general, /<AntigravityDesktopSettingsFields\b[^>]*\bvariant="general"/);
   assert.match(quick, /<AntigravityDesktopSettingsFields\b[^>]*\bvariant="quick"/);

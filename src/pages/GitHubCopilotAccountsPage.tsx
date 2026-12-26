@@ -1,3 +1,5 @@
+import { AccountGuide, EmptyGuide } from '../components/account-guide/AccountGuide';
+import { AccountCard } from '../components/platform/AccountAppearance';
 import { ExternalAuthorizationAction } from '../components/authorization/ExternalAuthorizationAction';
 import { AccountOverviewToolbar } from '../components/AccountOverviewToolbar';
 import { ProviderAccountProxyButton } from '../components/codex/ProviderAccountProxyButton';
@@ -52,7 +54,7 @@ import { useProviderAccountsPage } from '../hooks/useProviderAccountsPage';
 import { MultiSelectFilterDropdown, type MultiSelectFilterOption } from '../components/MultiSelectFilterDropdown';
 import { SingleSelectFilterDropdown } from '../components/SingleSelectFilterDropdown';
 import type { GitHubCopilotAccount } from '../types/githubCopilot';
-import { getGitHubCopilotPlanBadge, hasGitHubCopilotQuotaData } from '../types/githubCopilot';
+import { getGitHubCopilotPlanBadge, getGitHubCopilotPlanBadgeLabel, hasGitHubCopilotQuotaData } from '../types/githubCopilot';
 import { compareCurrentAccountFirst } from '../utils/currentAccountSort';
 import {
   buildValidAccountsFilterOption,
@@ -145,7 +147,7 @@ export function GitHubCopilotAccountsPage() {
     deleteConfirm, deleteConfirmError, deleteConfirmErrorScrollKey, setDeleteConfirm, deleting, confirmDelete,
     message, setMessage,
     exporting, handleExport, handleExportByIds, getScopedSelectedCount,
-    showExportModal, closeExportModal, exportJsonContent, exportJsonHidden,
+    showExportModal, exportBatch, closeExportModal, exportJsonContent, exportJsonHidden,
     toggleExportJsonHidden, exportJsonCopied, copyExportJson,
     savingExportJson, saveExportJson, exportSavedPath,
     canOpenExportSavedDirectory, openExportSavedDirectory, copyExportSavedPath, exportPathCopied,
@@ -263,12 +265,10 @@ export function GitHubCopilotAccountsPage() {
   }, [accounts, isAbnormalAccount, resolvePlanKey]);
 
   const tierFilterOptions = useMemo<MultiSelectFilterOption[]>(() => [
-    { value: 'FREE', label: `FREE (${tierCounts.FREE})` },
-    { value: 'PRO', label: `PRO (${tierCounts.PRO})` },
-    { value: 'PRO_PLUS', label: `PRO+ (${tierCounts.PRO_PLUS})` },
-    { value: 'BUSINESS', label: `BUSINESS (${tierCounts.BUSINESS})` },
-    { value: 'ENTERPRISE', label: `ENTERPRISE (${tierCounts.ENTERPRISE})` },
-    { value: 'UNKNOWN', label: `UNKNOWN (${tierCounts.UNKNOWN})` },
+    ...(['FREE', 'PRO', 'PRO_PLUS', 'BUSINESS', 'ENTERPRISE', 'UNKNOWN'] as const).map((value) => ({
+      value,
+      label: `${getGitHubCopilotPlanBadgeLabel(value)} (${tierCounts[value]})`,
+    })),
     buildValidAccountsFilterOption(t, tierCounts.VALID),
   ], [t, tierCounts]);
 
@@ -424,7 +424,7 @@ export function GitHubCopilotAccountsPage() {
       const hasQuotaData = hasGitHubCopilotQuotaData(account);
 
       return (
-        <div
+        <AccountCard
           key={groupKey ? `${groupKey}-${account.id}` : account.id}
           className={`ghcp-account-card ${isCurrent ? 'current' : ''} ${isSelected ? 'selected' : ''}`}
         >
@@ -538,7 +538,7 @@ export function GitHubCopilotAccountsPage() {
             <div className="card-actions">
               <button
                 className="card-action-btn success"
-                onClick={() => handleInjectToVSCode?.(account.id)}
+                data-guide-use={account.id} onClick={() => handleInjectToVSCode?.(account.id)}
                 disabled={!!injecting}
                 title={t('githubCopilot.injectToVSCode', 'Switch to VS Code')}
               >
@@ -582,7 +582,7 @@ export function GitHubCopilotAccountsPage() {
               </button>
             </div>
           </div>
-        </div>
+        </AccountCard>
       );
     });
 
@@ -704,7 +704,7 @@ export function GitHubCopilotAccountsPage() {
             <div className="action-buttons">
               <button
                 className="action-btn success"
-                onClick={() => handleInjectToVSCode?.(account.id)}
+                data-guide-use={account.id} onClick={() => handleInjectToVSCode?.(account.id)}
                 disabled={!!injecting}
                 title={t('githubCopilot.injectToVSCode', 'Switch to VS Code')}
               >
@@ -951,7 +951,7 @@ export function GitHubCopilotAccountsPage() {
           </ResponsiveDisclosure>
         </div>
         <div className="toolbar-right">
-          <button
+          <button data-guide-add
             className="btn btn-primary icon-only"
             onClick={() => openAddModal('oauth')}
             title={t('common.shared.addAccount', '添加账号')}
@@ -959,6 +959,9 @@ export function GitHubCopilotAccountsPage() {
           >
             <Plus size={14} />
           </button>
+          <AccountGuide platform="github-copilot" ready={page.guideReady}
+            accounts={accounts} currentId={currentAccountId} items={filteredAccounts} pagination={pagination}
+            open={showAddModal} close={closeAddModal} busy={addStatus === 'loading'} />
           <button
             className="btn btn-secondary icon-only"
             onClick={handleRefreshAll}
@@ -1047,6 +1050,7 @@ export function GitHubCopilotAccountsPage() {
               <Plus size={16} />
               {t('common.shared.addAccount', '添加账号')}
             </button>
+            <EmptyGuide platform="github-copilot" />
             <button className="btn btn-secondary" onClick={() => window.dispatchEvent(new CustomEvent('app-request-navigate', { detail: 'manual' }))}>
               <BookOpen size={16} />
               {t('manual.navTitle', '功能使用手册')}
@@ -1169,7 +1173,7 @@ export function GitHubCopilotAccountsPage() {
               </button>
             </div>
 
-            <div className="modal-tabs">
+            <div data-guide-methods className="modal-tabs">
               <button
                 className={`modal-tab ${addTab === 'oauth' ? 'active' : ''}`}
                 onClick={() => openAddModal('oauth')}
@@ -1356,6 +1360,7 @@ export function GitHubCopilotAccountsPage() {
 
       <ExportJsonModal
         isOpen={showExportModal}
+        batch={exportBatch}
         title={`${t('common.shared.export.title', '导出')} JSON`}
         jsonContent={exportJsonContent}
         hidden={exportJsonHidden}

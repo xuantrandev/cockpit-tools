@@ -69,7 +69,33 @@ v<package.json.version>
 
 Linux release 同时包含 AppImage、deb 和 rpm，以及可在无桌面环境运行的 x86_64 和 aarch64 独立 CLI 压缩包。独立 CLI 计入发布校验和。macOS Universal DMG 还会用于后续 Homebrew Cask 更新。
 
-macOS 正式构建和 `warm-macos-release-cache.yml` 共用独立的依赖缓存，固定在同一 Rust 版本，并分别按 ARM 和 Intel 编译目标保存。预热在 `main` 的构建配置或依赖变更时后台运行，也可在 `main` 手动启动；用 Tauri 的正式编译参数，只编译，不签名、打包或发布。正式 tag 仅读取缓存，不等待预热；缓存缺失时直接编译。普通 PR CI 的 `ci` profile 缓存保持独立；Windows/Linux 继续使用原有缓存。
+### macOS 本地并行编译
+
+在本机发版默认选用本地编译。Windows、Linux 和前端由 GitHub 并行构建。Apple Developer ID、Apple 公证凭据、Tauri 更新签名私钥与密码仍由 GitHub 管理。无需在 Mac 上安装常驻 runner 或启用 Docker。
+
+本机需要 Node、npm、Xcode、Rust 1.100.0 及 `aarch64-apple-darwin` 和 `x86_64-apple-darwin` 两个目标。上传使用 GitHub CLI，登录账号须与推送标签的账号一致，防止其他协作者替换待签名文件。
+
+仅做本地试编时运行 `npm run release:mac -- preview`。命令从当前 HEAD 导出快照并生成生产前端，输出两个架构的宿主、CLI 和校验清单到打印的临时目录。不会提交、创建标签、上传或发版。
+
+**正式发版**在第 7 节第 4 步完成且已明确授权后，以以下命令执行第 5 步。普通和快速发布共用此步骤，原有预检规则不变。
+
+```bash
+tag="v$(node -p 'require("./package.json").version')"
+git tag -a "$tag" -m "release $tag" -m "macOS: local" &&
+  git push origin main &&
+  git push origin "$tag" &&
+  npm run release:mac -- upload "$tag"
+```
+
+- 推送后立即核对远端分支和标签。上传命令可与核对及项目根目录的 `cargo clean` 并行执行。保持本机在线，直至两个输入上传成功。上传失败需单独报告并处理。
+- 本机只读取标签对应提交的文件和该次 Actions 运行生成的前端，核对提交和前端压缩包摘要。两个架构分别使用独立源码快照，Cargo 缓存保存在 `~/Library/Caches/cockpit-release/macos/<target>`。项目根目录的清理不影响该缓存。
+- 每个架构编完便向独立草稿 `mac-inputs-<run-id>` 上传压缩的宿主和 CLI，最后上传清单。草稿只供传输，不公开。对应的 macOS 任务在导入签名凭据前验证草稿、上传账号、版本、提交、运行 ID、架构和 SHA-256，随后只执行打包、签名、公证和发布。Universal 继续复用两份经过验证的输入。正式更新全部通过公开校验后，工作流删除本次传输草稿。
+- 上传中断后，重新运行 `npm run release:mac -- upload "$tag"`。已完成架构不重复上传，未上传成功的本地输入保存在缓存的 `pending/<run-id>` 中。单架构等待上限为 60 分钟。若已超时，补传后在同一次运行中重跑失败任务。校验失败会停止对应架构的签名，不能直接把其他提交或其他运行的文件补进来。
+- **纯远端模式**继续使用普通附注标签 `git tag -a "$tag" -m "release $tag"`，依次推送分支和标签即可，无需运行本地上传命令。手动触发的工作流也使用纯远端模式。已推送的版本若要切换到纯远端，可在原运行结束后手动对同一标签运行 `release.yml`，按原授权设置 `publish`。无需重建标签。原运行失败遗留的传输草稿需按运行 ID 单独核对。
+
+### macOS 远端缓存与打包
+
+macOS 纯远端构建和 `warm-macos-release-cache.yml` 共用独立的依赖缓存，固定在同一 Rust 版本，并分别按 ARM 和 Intel 编译目标保存。预热在 `main` 的构建配置或依赖变更时后台运行，也可在 `main` 手动启动；用 Tauri 的正式编译参数，只编译，不签名、打包或发布。正式 tag 仅读取缓存，不等待预热；缓存缺失时直接编译。普通 PR CI 的 `ci` profile 缓存保持独立；Windows/Linux 继续使用原有缓存。
 
 新推送不会取消正在编译的预热任务。同一版的 `main` 和 tag 紧接着推时，正式构建可能在缓存写入前就已经开始。需要缩短打 tag 后的等待时，可在准备版本期间让 `main` 预热先完成；这不是发版门槛。下一次发布在 macOS ARM 和 Intel 的任务摘要看 `Exact match`，再对照 Rust 编译耗时；`false` 只表示没有精确匹配，是否恢复了部分缓存以步骤日志为准。
 
@@ -77,7 +103,7 @@ Universal 不再从源码重编两套宿主。ARM 和 Intel release job 在本�
 
 正式 workflow 只生成一次前端 `dist`，各平台使用同一份 artifact；`tauri.prebuilt-frontend.conf.json` 只覆盖构建钩子，不替换正式 Tauri 配置或更新地址。
 
-ARM 和 Intel 用 `tauri build --bundles app`、Universal 用 `tauri bundle --bundles app`，保留已签名公证的 `.app` 及 Tauri 更新包。随后三个 job 都直接用 `scripts/release/inject-dmg-readme.cjs` 从 `.app` 生成最终 DMG，不先制作另一份镜像。安装说明、Finder 布局、卷图标和文件命名保持不变；仍在安装包生成后签名并公证最终镜像。
+ARM 和 Intel 在纯远端模式使用 `tauri build --bundles app`，接收本地输入后使用 `tauri bundle --bundles app`。Universal 始终使用 `tauri bundle --bundles app`，保留已签名公证的 `.app` 及 Tauri 更新包。随后三个 job 都直接用 `scripts/release/inject-dmg-readme.cjs` 从 `.app` 生成最终 DMG，不先制作另一份镜像。安装说明、Finder 布局、卷图标和文件命名保持不变；仍在安装包生成后签名并公证最终镜像。
 
 macOS 构建使用 `npm run tauri -- build ...` 或 `node scripts/tauri.cjs build ...`（正式 workflow 同样使用后者），在构建结束或失败时清理本轮新增的 Tauri `bundle/macos/rw.*.dmg` 临时挂载，不碰构建前已有的卷及最终 DMG。直接使用 `npx tauri build` 会绕过这层清理。
 
@@ -123,7 +149,13 @@ Tauri release build 使用仓库配置的 updater signing secrets：
 
 ## 4. Release assets 与 updater manifests
 
-Windows、macOS Apple Silicon/Intel 和 Linux 构建 job 会先通过 `scripts/release/stage_release_assets.cjs` 规范化允许上传的 release assets，再用 `scripts/release/build_target_latest_json.cjs` 生成各 updater target 的 manifest。macOS Universal job 只规范化并上传 Universal DMG，不生成 updater manifest；该 DMG 供后续 Homebrew Cask 更新使用。
+正式标签触发 GitHub 并行构建。准备任务校验上个公开版本的 11 份平台清单及 `latest.json`，将其复制到新草稿。旧清单仍指向原版本的安装包。手动运行的验证模式只生成构建产物，不写 Release。
+
+Windows、macOS 和 Linux 按架构独立完成打包，保留原有签名和 Apple 公证检查。每个任务通过 `stage_release_assets.cjs` 规范化文件，先上传签名和安装包并比对摘要，再用 `build_target_latest_json.cjs` 为本组更新目标生成清单。单个任务中的安装包共享构建步骤，例如 Windows x64 的 MSI 和 NSIS。独立 Linux CLI 和 macOS Universal 不触发首次公开。
+
+`publish-first` 是唯一将草稿公开的任务。发现首份新版平台清单后，核对对应安装包及签名，公开为 latest 并验证下载地址。其他架构完成时只更新自己的清单。平台在下次检查更新时获得对应版本。仍读取总清单的旧客户端等全部平台完成后再收到更新。
+
+如果某个平台失败，在同一 Actions 运行中选择 **Re-run failed jobs**。保留原标签和 Release，已发布的安装包不会被覆盖。补发任务按标签、Release ID 和远端摘要复用已上传的文件。中途失败时，已验证的平台继续可用。发布状态按实际完成验证的平台报告，不能仅凭 Release 已公开就宣布全平台可更新。
 
 所有平台完成后，`finalize-legacy-latest` job 会下载 release assets，并用：
 
@@ -137,6 +169,7 @@ node scripts/release/build_merged_latest_json.cjs
 - `darwin-x86_64`
 - `windows-x86_64`
 - `windows-x86_64-nsis`
+- `windows-aarch64-nsis`
 - Linux x86_64 / aarch64 的 AppImage、deb、rpm targets
 
 随后会通过 `scripts/release/verify_published_updater_manifests.cjs` 对公开 updater 状态做端到端验证。
@@ -168,14 +201,14 @@ Casks/cockpit-tools.rb
 2. 按最近公开正式版到本次准备发布的实际代码差异，更新 `CHANGELOG.md` 与 `CHANGELOG.zh-CN.md`，不把未合入内容写成已发布。
 3. 执行 `npm run sync-version`。标准发布按 `AGENTS.md` 执行本地检查；明确指定快速发布时跳过这些检查，不等待普通 CI 或缓存预热。
 4. 在共享的本地 `main` 提交已收齐的改动。打 tag 前对照最终提交和待发日志，告知用户本次包含什么、哪些已知改动未纳入及原因。范围明确时无需再次审批。
-5. 从核对过的 `main` 提交创建 `v<version>` 标签，先推送 `main`，再推送标签。
-6. 分支和 tag 到达远端即报告「已触发构建」。只有正式 Release 和 `latest.json` 可用时才报告「用户可更新」。Homebrew Cask 在发布后异步更新。
+5. 从核对过的 `main` 提交创建 `v<version>` 标签，先推送 `main`，再推送标签。按[macOS 本地并行编译](#macos-本地并行编译)选择标签附注并完成相应上传。
+6. 分支和 tag 到达远端即报告「已触发构建」。平台清单及下载地址验证通过后可报告对应平台可更新。所有平台及 `latest.json` 通过公开验证后再报告全平台可更新。Homebrew Cask 在发布后异步更新。
 
 快速发布不强制清理本地 Rust/Tauri 编译产物。仅讨论发布、修改规则或验证代码不授权提交、推送或触发发布。
 
 ## 8. 草稿发布与公开校验
 
-当前 workflow 先创建 draft Release。全部平台构建、完整 manifests、checksums 和草稿资产校验完成后，`publish-release` 才公开 Release 并设置为 latest，随后检查公共下载地址；公开发布后不再补齐缺失平台来绕过校验。
+`publish-first` 在首个平台通过校验后公开草稿并设置为 latest，尚未就绪的平台继续使用上个公开版本的清单。其余平台按第 4 节的流程分别发布。全部构建完成后，`finalize-legacy-latest` 生成并上传总清单与校验和，`publish-release` 验证所有公开更新地址。
 
 GitHub 公共 latest 路由可能晚于 Release 状态变更。如果公开校验仍返回旧版本，应核对 Release API、公共下载重定向与本轮清单内容，保留版本、签名和资产归属校验；确认传播完成后可单独重跑发布校验 job。
 

@@ -1,3 +1,4 @@
+import { accountExporter } from './accountExport';
 import type { LocalHistoryRead } from '../hooks/useLocalHistory';
 import { invoke } from '@tauri-apps/api/core';
 import { Account, AccountNoteUpdate, RefreshStats } from '../types/account';
@@ -9,12 +10,39 @@ export async function listAccounts(): Promise<Account[]> {
     return await invoke('list_accounts');
 }
 
+export interface PowertoolsSyncReport {
+    skippedPendingSwitch: boolean;
+    importedToCockpit: number;
+    updatedInCockpit: number;
+    exportedToPowertools: number;
+    updatedInPowertools: number;
+    cockpitActiveUpdated: boolean;
+    powertoolsActiveUpdated: boolean;
+    skippedConflicts: number;
+    skippedIneligible: number;
+    warnings: string[];
+}
+
 export function syncAntigravityStandaloneAcp(accountId: string): Promise<void> {
     return invoke('sync_antigravity_standalone_acp', { accountId });
 }
 
-export async function addAccountWithToken(refreshToken: string): Promise<Account> {
-    return await invoke('add_account', { refreshToken });
+export function syncAgyPowertoolsAccounts(): Promise<PowertoolsSyncReport> {
+    return invoke('sync_agy_powertools_accounts');
+}
+
+export interface T3CodeAntigravitySyncResult {
+    appliedLive: boolean;
+    restartRequired: boolean;
+    message: string;
+}
+
+export function syncAntigravityT3CodeAccount(accountId: string): Promise<T3CodeAntigravitySyncResult> {
+    return invoke('sync_antigravity_t3code_account', { accountId });
+}
+
+export async function addAccountWithToken(refreshToken: string, refreshQuota = false): Promise<Account> {
+    return await invoke('add_account', { refreshToken, refreshQuota });
 }
 
 export async function addAccount(_email: string, refreshToken: string): Promise<Account> {
@@ -65,6 +93,14 @@ export async function setCurrentAccount(
     return await invoke('set_current_account', { accountId, runtimeTarget });
 }
 
+export async function reconcileAntigravityActiveAccount(): Promise<string | null> {
+    return await invoke('reconcile_antigravity_active_account');
+}
+
+export function setAntigravityDirectQuota(accountId: string, enabled: boolean): Promise<void> {
+    return invoke('set_antigravity_direct_quota', { accountId, enabled });
+}
+
 export async function fetchAccountQuota(accountId: string): Promise<Account> {
     return await invoke('fetch_account_quota', { accountId });
 }
@@ -75,24 +111,39 @@ export async function refreshAllQuotas(
     return await invoke('refresh_all_quotas', { trigger, runtimeTarget: getAntigravityRuntimeTarget() });
 }
 
-export async function startOAuthLogin(update?: AccountNoteUpdate, browserId?: string | null): Promise<Account> {
-    return await invoke('start_oauth_login', { ...(update ?? {}), browserId });
+export async function startOAuthLogin(
+    flowId: string,
+    update?: AccountNoteUpdate,
+    browserId?: string | null,
+    expectedEmail?: string,
+): Promise<Account> {
+    return await invoke('start_oauth_login', { flowId, ...(update ?? {}), browserId, expectedEmail });
 }
 
-export async function prepareOAuthUrl(): Promise<string> {
-    return await invoke('prepare_oauth_url');
+export type AntigravityLoginMode = 'unified' | 'legacy';
+
+export async function prepareOAuthUrl(
+    flowId: string,
+    accountId: string | undefined,
+    mode: AntigravityLoginMode,
+): Promise<string> {
+    return await invoke('prepare_oauth_url', { flowId, accountId, mode });
 }
 
-export async function completeOAuthLogin(update?: AccountNoteUpdate): Promise<Account> {
-    return await invoke('complete_oauth_login', { ...(update ?? {}) });
+export async function completeOAuthLogin(
+    flowId: string,
+    update?: AccountNoteUpdate,
+    expectedEmail?: string,
+): Promise<Account> {
+    return await invoke('complete_oauth_login', { flowId, ...(update ?? {}), expectedEmail });
 }
 
-export async function submitOAuthCallbackUrl(callbackUrl: string): Promise<void> {
-    return await invoke('submit_oauth_callback_url', { callbackUrl });
+export async function submitOAuthCallbackUrl(flowId: string, callbackUrl: string): Promise<void> {
+    return await invoke('submit_oauth_callback_url', { flowId, callbackUrl });
 }
 
-export async function cancelOAuthLogin(): Promise<void> {
-    return await invoke('cancel_oauth_login');
+export async function cancelOAuthLogin(flowId: string): Promise<void> {
+    return await invoke('cancel_oauth_login', { flowId });
 }
 
 export async function openDataFolder(): Promise<void> {
@@ -225,8 +276,10 @@ export async function importFromLocal(runtimeTarget: AntigravityRuntimeTarget): 
     return await invoke('import_from_local', { runtimeTarget });
 }
 
-export async function importFromJson(jsonContent: string): Promise<Account[]> {
-    return await invoke('import_from_json', { jsonContent });
+export async function importFromJson(jsonContent: string, refreshQuota = false): Promise<Account[]> {
+    const { imported, failed } = await importFromJsonWithResults(jsonContent, refreshQuota);
+    if (!imported.length && failed.length) throw new Error(failed[0].error);
+    return imported;
 }
 
 export interface FileImportResult {
@@ -234,13 +287,15 @@ export interface FileImportResult {
     failed: { email: string; error: string }[];
 }
 
-export async function importFromFiles(filePaths: string[]): Promise<FileImportResult> {
-    return await invoke('import_from_files', { filePaths });
+export async function importFromJsonWithResults(jsonContent: string, refreshQuota: boolean): Promise<FileImportResult> {
+    return await invoke('import_from_json', { jsonContent, refreshQuota });
 }
 
-export async function exportAccounts(accountIds: string[]): Promise<string> {
-    return await invoke('export_accounts', { accountIds });
+export async function importFromFiles(filePaths: string[]): Promise<FileImportResult> {
+    return await invoke('import_from_files', { filePaths, refreshQuota: true });
 }
+
+export const exportAccounts = accountExporter('export_accounts');
 
 export interface AccountMailPreviewFetchResult {
   status: number;

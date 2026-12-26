@@ -6,7 +6,7 @@ use std::fs;
 use std::io::{BufRead, BufReader};
 use std::path::{Path, PathBuf};
 use std::sync::{Mutex, MutexGuard};
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use crate::modules;
 use chrono::{TimeZone, Utc};
@@ -32,6 +32,54 @@ const SESSION_INDEX_ACTIVITY_DRIFT_MS: i128 = 3_600_000;
 pub const SESSION_VISIBILITY_REPAIR_PROGRESS_EVENT: &str =
     "codex:session_visibility_repair_progress";
 static SESSION_VISIBILITY_REPAIR_LOCK: Mutex<()> = Mutex::new(());
+
+// Only discovery and backup can yield to launch. Once writes begin, finish
+// the existing repair/rollback under the profile lease before starting Codex.
+const LAUNCH_MAINTENANCE_BUDGET: Duration = Duration::from_millis(1500);
+const LAUNCH_ROLLOUT_BUDGET: Duration = Duration::from_millis(250);
+const LAUNCH_ROLLOUT_LIMIT: usize = 256;
+const LAUNCH_MAINTENANCE_DEFERRED: &str = "CODEX_LAUNCH_MAINTENANCE_DEFERRED";
+
+fn check_launch_maintenance_budget(deadline: Option<Instant>) -> Result<(), String> {
+    if deadline.is_some_and(|until| Instant::now() >= until) {
+        return Err(LAUNCH_MAINTENANCE_DEFERRED.into());
+    }
+    Ok(())
+}
+
+fn limit_launch_read(connection: &Connection, deadline: Option<Instant>) -> Result<(), String> {
+    if let Some(until) = deadline {
+        check_launch_maintenance_budget(deadline)?;
+        connection.busy_timeout(Duration::from_millis(50)).map_err(|error| error.to_string())?;
+        connection.progress_handler(4096, Some(move || Instant::now() >= until));
+    }
+    Ok(())
+}
+
+fn launch_read_error(
+    deadline: Option<Instant>,
+    error: &rusqlite::Error,
+    message: impl FnOnce() -> String,
+) -> String {
+    if deadline.is_some() && matches!(error.sqlite_error_code(),
+        Some(rusqlite::ErrorCode::OperationInterrupted | rusqlite::ErrorCode::DatabaseBusy | rusqlite::ErrorCode::DatabaseLocked)
+    ) {
+        LAUNCH_MAINTENANCE_DEFERRED.into()
+    } else {
+        message()
+    }
+}
+
+fn defer_launch_maintenance(reason: &str) -> CodexSessionVisibilityRepairSummary {
+    modules::logger::log_warn(&format!(
+        "[Codex Session Visibility] automatic repair deferred before writes: {reason}"
+    ));
+    CodexSessionVisibilityRepairSummary {
+        instance_count: 1,
+        local_project_recovery_deferred: true,
+        ..Default::default()
+    }
+}
 
 pub fn can_defer_launch_snapshot_error(error: &str) -> bool {
     error.contains("CODEX_SESSION_VISIBILITY_PROCESS_UNAVAILABLE")
@@ -69,6 +117,107 @@ fn handle_visibility_backup_error(
 mod visibility_backup_failure_tests {
     use super::*;
 
+    fn launch_options() -> CodexSessionVisibilityRepairOptions {
+        let mut options = CodexSessionVisibilityRepairOptions::for_auto_repair_mode(
+            CodexSessionVisibilityAutoRepairMode::Current,
+        );
+        options.launch_deadline = Some(Instant::now() + Duration::from_secs(5));
+        options
+    }
+
+    #[test]
+    fn launch_backup_includes_committed_wal_pages_and_can_restore_them() {
+        let root = tempfile::tempdir().unwrap();
+        let home = root.path();
+        let backup = home.join("backup");
+        let source = Connection::open(home.join(STATE_DB_FILE)).unwrap();
+        source.execute_batch(
+            "PRAGMA journal_mode=WAL; PRAGMA wal_autocheckpoint=0;
+             CREATE TABLE threads(id TEXT PRIMARY KEY, model_provider TEXT);
+             INSERT INTO threads VALUES('one','original');",
+        ).unwrap();
+        backup_sqlite_databases(home, &backup, launch_options()).unwrap();
+        source.execute("UPDATE threads SET model_provider='changed'", []).unwrap();
+        drop(source);
+        restore_sqlite_databases_from_backup(home, &backup).unwrap();
+        let restored = Connection::open(home.join(STATE_DB_FILE)).unwrap();
+        let provider: String = restored.query_row(
+            "SELECT model_provider FROM threads WHERE id='one'", [], |row| row.get(0),
+        ).unwrap();
+        assert_eq!(provider, "original");
+    }
+
+    #[test]
+    fn expired_launch_budget_leaves_history_untouched_and_can_retry() {
+        let root = tempfile::tempdir().unwrap();
+        let home = root.path();
+        let source = Connection::open(home.join(STATE_DB_FILE)).unwrap();
+        source.execute_batch(
+            "CREATE TABLE threads(id TEXT PRIMARY KEY, model_provider TEXT);
+             INSERT INTO threads VALUES('one','original');",
+        ).unwrap();
+        let selection = RepairTargetSelection::default();
+        let count = |options| count_sqlite_rows_to_update_for_options(
+            home, "new", options, &selection,
+        ).map(|scan| scan.rows_to_update);
+        let mut expired = launch_options();
+        expired.launch_deadline = Some(Instant::now());
+        assert_eq!(count(expired).unwrap_err(), LAUNCH_MAINTENANCE_DEFERRED);
+        assert!(matches!(
+            local_projects::scan_for_repair(home, None, true, expired.launch_deadline),
+            Err(error) if error == LAUNCH_MAINTENANCE_DEFERRED
+        ));
+        let backup = home.join("backup");
+        let error = backup_sqlite_databases(home, &backup, expired).unwrap_err();
+        assert_eq!(error.into_message(), LAUNCH_MAINTENANCE_DEFERRED);
+        assert!(!backup.join("db").join(STATE_DB_FILE).exists());
+        source.execute_batch("BEGIN EXCLUSIVE").unwrap();
+        assert_eq!(count(launch_options()).unwrap_err(), LAUNCH_MAINTENANCE_DEFERRED);
+        source.execute_batch("ROLLBACK").unwrap();
+        assert_eq!(count(launch_options()).unwrap(), 1);
+    }
+
+    #[test]
+    fn oversized_rollout_header_only_yields_during_launch() {
+        let root = tempfile::tempdir().unwrap();
+        let path = root.path().join("rollout-long.jsonl");
+        fs::write(&path, vec![b' '; 1024 * 1024 + 1]).unwrap();
+        assert_eq!(read_first_line(&path, true).unwrap_err(), LAUNCH_MAINTENANCE_DEFERRED);
+        assert_eq!(read_first_line(&path, false).unwrap().unwrap().0.len(), 1024 * 1024 + 1);
+    }
+
+    #[test]
+    fn launch_defers_many_timestamps_but_keeps_one_complete_index_repair() {
+        let root = tempfile::tempdir().unwrap();
+        let home = root.path();
+        let source = Connection::open(home.join(STATE_DB_FILE)).unwrap();
+        source.execute_batch(
+            "CREATE TABLE threads(id TEXT PRIMARY KEY, rollout_path TEXT,
+                  model_provider TEXT, updated_at INTEGER); BEGIN;",
+        ).unwrap();
+        let bytes = br#"{"type":"session_meta","payload":{"model_provider":"original"}}"#;
+        for index in 0..=LAUNCH_ROLLOUT_LIMIT {
+            let file = home.join(format!("rollout-{index}.jsonl"));
+            fs::write(&file, bytes).unwrap();
+            source.execute(
+                "INSERT INTO threads VALUES(?1,?2,'original',1700000000)",
+                (index.to_string(), file.to_str().unwrap()),
+            ).unwrap();
+        }
+        source.execute_batch("COMMIT").unwrap();
+        let selection = RepairTargetSelection::default();
+        let changes = |options| collect_referenced_rollout_provider_changes(
+            home, "new", options, &selection,
+        ).unwrap();
+        assert!(changes(launch_options()).is_none());
+        let manual = CodexSessionVisibilityRepairOptions::for_mode(CodexSessionVisibilityRepairMode::Quick);
+        assert_eq!(changes(manual).unwrap().len(), LAUNCH_ROLLOUT_LIMIT + 1);
+        let count = update_sqlite_provider_for_options(home, "new", launch_options(), &selection).unwrap();
+        assert_eq!(count, LAUNCH_ROLLOUT_LIMIT + 1);
+        assert!(changes(launch_options()).unwrap().is_empty());
+        assert_eq!(fs::read(home.join("rollout-0.jsonl")).unwrap(), bytes);
+    }
+
     #[test]
     fn only_automatic_repair_defers_a_full_sqlite_backup() {
         let sqlite_backup_error = |code| {
@@ -101,6 +250,10 @@ mod visibility_backup_failure_tests {
         let unrelated_error = "database or disk is full".to_owned().into();
         assert!(handle_visibility_backup_error(unrelated_error, true, 1).is_err());
     }
+}
+
+pub(crate) fn repair_pending(home: &Path) -> bool {
+    local_projects::has_pending(home)
 }
 
 fn acquire_session_visibility_repair_lock() -> Result<MutexGuard<'static, ()>, String> {
@@ -272,7 +425,9 @@ struct RolloutProviderChange {
 
 #[derive(Debug, Clone, Copy)]
 struct CodexSessionVisibilityRepairOptions {
+    automatic_quick: bool,
     mode: CodexSessionVisibilityRepairMode,
+    launch_deadline: Option<Instant>,
     dry_run: bool,
     repair_rollout: bool,
     repair_referenced_rollouts: bool,
@@ -376,6 +531,8 @@ impl CodexSessionVisibilityRepairOptions {
     fn official_state_db_only(mode: CodexSessionVisibilityRepairMode) -> Self {
         Self {
             mode,
+            automatic_quick: false,
+            launch_deadline: None,
             dry_run: false,
             repair_rollout: false,
             repair_referenced_rollouts: true,
@@ -395,6 +552,8 @@ impl CodexSessionVisibilityRepairOptions {
     fn full_provider_migration() -> Self {
         Self {
             mode: CodexSessionVisibilityRepairMode::Deep,
+            automatic_quick: false,
+            launch_deadline: None,
             dry_run: false,
             repair_rollout: true,
             repair_referenced_rollouts: false,
@@ -424,7 +583,7 @@ impl CodexSessionVisibilityRepairOptions {
 
     fn for_auto_repair_mode(mode: CodexSessionVisibilityAutoRepairMode) -> Self {
         let _ = mode;
-        Self::official_state_db_only(CodexSessionVisibilityRepairMode::Quick)
+        Self { automatic_quick: true, ..Self::official_state_db_only(CodexSessionVisibilityRepairMode::Quick) }
     }
 
     fn with_dry_run(mut self, dry_run: bool) -> Self {
@@ -572,13 +731,25 @@ pub(crate) fn repair_session_visibility_for_instance(
         let mut summary = match mode {
             CodexAutomaticSessionRepair::Off => CodexSessionVisibilityRepairSummary::default(),
             CodexAutomaticSessionRepair::IndexOnly | CodexAutomaticSessionRepair::Quick => {
+                // CLI skips desktop preparation, including its pending-write check.
+                // Leave the whole profile untouched by automatic repair in either mode.
+                if !launch_desktop && local_projects::has_pending(data_dir) {
+                    return Err("CODEX_PROJECT_PENDING_RECOVERY".into());
+                }
                 let mut options = CodexSessionVisibilityRepairOptions::for_auto_repair_mode(
                     CodexSessionVisibilityAutoRepairMode::Current,
                 );
-                options.repair_referenced_rollouts = mode == CodexAutomaticSessionRepair::Quick;
-                repair_session_visibility_for_instances_with_options(
+                options.automatic_quick = mode == CodexAutomaticSessionRepair::Quick;
+                options.repair_referenced_rollouts = options.automatic_quick;
+                options.launch_deadline = Some(Instant::now() + LAUNCH_MAINTENANCE_BUDGET);
+                match repair_session_visibility_for_instances_with_options(
                     options, None, None, RepairTargetSelection::default(), vec![instance], true,
-                )?
+                ) {
+                    Err(error) if error == LAUNCH_MAINTENANCE_DEFERRED => {
+                        defer_launch_maintenance("scan or backup budget exhausted")
+                    }
+                    result => result?,
+                }
             }
         };
         if prepared {
@@ -751,6 +922,7 @@ fn repair_provider_visibility_for_instances_with_options(
     let mut skipped_sqlite_file_count = 0usize;
     let mut metadata_rebuild_failed_count = 0usize;
     let mut mutated_running_instance_count = 0usize;
+    let mut timestamps_deferred = false;
 
     let total_instances = instances.len().max(1);
     report_repair_progress(
@@ -777,6 +949,9 @@ fn repair_provider_visibility_for_instances_with_options(
             Some(instance),
         );
         let running = is_instance_running(instance, &process_entries);
+        if automatic_start && running {
+            return Ok(defer_launch_maintenance("instance still running"));
+        }
         let target_provider = selection.target_provider_for(&instance.data_dir)?;
         let rollout_facts = if options.collect_rollout_thread_facts {
             Some(collect_rollout_thread_facts(
@@ -806,7 +981,13 @@ fn repair_provider_visibility_for_instances_with_options(
                 &target_provider,
                 options,
                 &selection,
-            )?
+            )?.unwrap_or_else(|| {
+                // Keep the full index transaction. Timestamp-only maintenance
+                // must not delay making the provider's sessions visible.
+                modules::logger::log_warn("[Codex Session Visibility] rollout timestamp scan deferred; continuing index repair");
+                timestamps_deferred = true;
+                Vec::new()
+            })
         } else {
             Vec::new()
         };
@@ -963,6 +1144,7 @@ fn repair_provider_visibility_for_instances_with_options(
             total_instances,
             Some(instance),
         );
+        check_launch_maintenance_budget(options.launch_deadline)?;
         let backup_dir = match backup_instance_files(
             &instance.data_dir,
             &rollout_changes,
@@ -982,6 +1164,14 @@ fn repair_provider_visibility_for_instances_with_options(
         };
         let backup_dir_string = backup_dir.to_string_lossy().to_string();
 
+        // A desktop started outside Cockpit during the backup is not covered
+        // by our profile lease. Leave its live files alone.
+        if automatic_start {
+            let entries = modules::process::collect_codex_launch_maintenance_process_entries(false)?;
+            if is_instance_running(instance, &entries) {
+                return Ok(defer_launch_maintenance("instance started during backup"));
+            }
+        }
         report_repair_progress(
             progress_reporter,
             &run_id,
@@ -1183,7 +1373,7 @@ fn repair_provider_visibility_for_instances_with_options(
         history_projection_count: None,
         history_repair_warning: None,
         local_project_recovery: None,
-        local_project_recovery_deferred: false,
+        local_project_recovery_deferred: timestamps_deferred,
         local_project_recovery_deferred_message: None,
     };
     report_repair_progress(

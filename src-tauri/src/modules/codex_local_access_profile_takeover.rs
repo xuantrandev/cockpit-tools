@@ -507,8 +507,9 @@ pub(crate) fn remove_api_service_overrides_for_account_switch(profile_dir: &Path
         let owned_keys: Vec<_> = headers
             .iter()
             .filter(|(key, item)| {
-                key.eq_ignore_ascii_case(CLIENT_SERVICE_TIER_HEADER)
-                    && item.as_str() == Some(CLIENT_SERVICE_TIER_VALUE)
+                key.eq_ignore_ascii_case(native_api::acp_local_history::PROFILE_HEADER)
+                    || (key.eq_ignore_ascii_case(CLIENT_SERVICE_TIER_HEADER)
+                        && item.as_str() == Some(CLIENT_SERVICE_TIER_VALUE))
             })
             .map(|(key, _)| key.to_owned())
             .collect();
@@ -675,6 +676,7 @@ fn remove_codex_local_access_config_with_realtime_ownership(
                                     || key.eq_ignore_ascii_case(
                                         codex_account::CODEX_CLIENT_INSTANCE_ID_HEADER,
                                     )
+                                    || key.eq_ignore_ascii_case(native_api::acp_local_history::PROFILE_HEADER)
                                     || key.eq_ignore_ascii_case(crate::modules::codex_speed::CLIENT_SERVICE_TIER_HEADER)
                             })
                             .map(|(key, _)| key.to_string())
@@ -694,6 +696,7 @@ fn remove_codex_local_access_config_with_realtime_ownership(
                                     || key.eq_ignore_ascii_case(
                                         codex_account::CODEX_CLIENT_INSTANCE_ID_HEADER,
                                     )
+                                    || key.eq_ignore_ascii_case(native_api::acp_local_history::PROFILE_HEADER)
                                     || key.eq_ignore_ascii_case(crate::modules::codex_speed::CLIENT_SERVICE_TIER_HEADER)
                             })
                             .map(|(key, _)| key.to_string())
@@ -1350,6 +1353,9 @@ fn restore_takeover_profiles_after_disable_with_projects(
     let default_profile = codex_account::get_codex_home();
     let default_key = normalize_profile_dir_key(&default_profile);
     let protect_default_profile = account::is_dev_profile();
+    if !protect_default_profile && !collection.enabled {
+        wsl::restore();
+    }
     let mut target_profiles = collect_local_access_profile_takeover_dirs()
         .into_iter()
         .map(|profile_dir| (normalize_profile_dir_key(&profile_dir), profile_dir))

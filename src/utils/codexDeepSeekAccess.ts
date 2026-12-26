@@ -1,3 +1,4 @@
+import { relayRoute } from './apikeyFunLinks';
 import { isOpenAIOfficialUsageAccount, isOpenAIOfficialUsageUrl } from './openaiOfficialUsage';
 import type { ModelProviderUsageIntegrationType, ModelProviderUsageSummary } from '../services/modelProviderUsageService';
 import { codexProviderNeedsProtocolGateway } from './codexLocalAccessAccounts';
@@ -38,6 +39,7 @@ export const DEEPSEEK_DIRECT_MODELS = [
 export type DeepSeekAccessMode = "gateway" | "direct" | "cdp";
 
 export function codexProviderAccessModes(account: DeepSeekStartTarget): DeepSeekAccessMode[] {
+  if (account.api_provider_id === "workbuddy_acp" || account.api_provider_id === "antigravity_acp") return ["gateway"];
   const needsGateway = Boolean(account.upstream_grok_account_id?.trim())
     || account.api_provider_id === "cockpit_chatgpt_plan"
     || codexProviderNeedsProtocolGateway(account);
@@ -46,6 +48,7 @@ export function codexProviderAccessModes(account: DeepSeekStartTarget): DeepSeek
 
 export function resolveCodexProviderAccessMode(account?: DeepSeekStartTarget | null): DeepSeekAccessMode | undefined {
   if (!account) return undefined;
+  if (account.api_provider_id === "workbuddy_acp" || account.api_provider_id === "antigravity_acp") return "gateway";
   const stored = account.api_instance_access_mode?.trim().toLowerCase();
   return codexProviderAccessModes(account).find((mode) => mode === stored)
     ?? (isDeepSeekAccount(account) ? "gateway" : undefined);
@@ -129,14 +132,7 @@ export function isDeepSeekAccount(
 }
 
 export function isApiKeyFunUsageAccount(account: Pick<CodexAccount, "api_base_url">): boolean {
-  try {
-    const url = new URL((account.api_base_url || "").trim());
-    return url.protocol === "https:" && !url.port && !url.username && !url.password &&
-      ["api.apikey.fan", "api.apikey.fun"].includes(url.hostname.toLowerCase()) &&
-      ["", "/", "/v1", "/v1/"].includes(url.pathname);
-  } catch {
-    return false;
-  }
+  return Boolean(relayRoute(account.api_base_url));
 }
 
 export function isMoonshotBalanceUrl(baseUrl?: string | null): boolean {

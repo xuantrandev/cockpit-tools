@@ -91,20 +91,12 @@ fn save_account_file(account: &GitHubCopilotAccount) -> Result<(), String> {
 
 // Record credential-switch success separately from refresh activity.
 pub fn touch_last_used(account_id: &str) -> Result<(), String> {
+    let _lock = GHCP_ACCOUNT_INDEX_LOCK.lock().map_err(|_| "获取账号写入锁失败")?;
     let mut account = load_account(account_id)
         .ok_or_else(|| format!("GitHub Copilot account not found: {}", account_id))?;
     account.last_switched_at = Some(now_ts());
     save_account_file(&account)?;
     Ok(())
-}
-
-fn persist_quota_query_error(account_id: &str, message: &str) {
-    let Some(mut account) = load_account_file(account_id) else {
-        return;
-    };
-    account.quota_query_last_error = Some(message.to_string());
-    account.quota_query_last_error_at = Some(chrono::Utc::now().timestamp_millis());
-    let _ = upsert_account_record(account);
 }
 
 fn load_account_index() -> GitHubCopilotAccountIndex {
@@ -283,39 +275,48 @@ pub fn upsert_account(
     Ok(account)
 }
 
-async fn refresh_account_token_once(account_id: &str) -> Result<GitHubCopilotAccount, String> {
-    crate::modules::platform_account_proxy::with_route("github-copilot", account_id, async {
-        let mut account = load_account_file(account_id).ok_or_else(|| "账号不存在".to_string())?;
-        let bundle = github_copilot_oauth::refresh_copilot_token(&account.github_access_token).await?;
-
-        account.copilot_token = bundle.token;
-        account.copilot_plan = bundle.plan;
-        account.copilot_chat_enabled = bundle.chat_enabled;
-        account.copilot_expires_at = bundle.expires_at;
-        account.copilot_refresh_in = bundle.refresh_in;
-        account.copilot_token_based_billing = bundle.token_based_billing;
-        account.copilot_quota_snapshots = bundle.quota_snapshots;
-        account.copilot_quota_reset_date = bundle.quota_reset_date;
-        account.copilot_limited_user_quotas = bundle.limited_user_quotas;
-        account.copilot_limited_user_reset_date = bundle.limited_user_reset_date;
-        account.quota_query_last_error = None;
-        account.quota_query_last_error_at = None;
-        let refreshed_at = now_ts();
-        account.usage_updated_at = Some(refreshed_at);
-        account.last_used = refreshed_at;
-
-        let updated = account.clone();
-        upsert_account_record(account)?;
-        Ok(updated)
-    }).await
-}
-
 pub async fn refresh_account_token(account_id: &str) -> Result<GitHubCopilotAccount, String> {
-    let result = refresh_account_token_once(account_id).await;
-    if let Err(err) = &result {
-        persist_quota_query_error(account_id, err);
+    let original = load_account_file(account_id).ok_or_else(|| "账号不存在".to_string())?;
+    let result = crate::modules::platform_account_proxy::with_route("github-copilot", account_id,
+        github_copilot_oauth::refresh_copilot_token(&original.github_access_token),
+    ).await;
+    let _lock = GHCP_ACCOUNT_INDEX_LOCK.lock().map_err(|_| "获取 GitHub Copilot 账号锁失败")?;
+    let mut account = load_account_file(account_id).ok_or_else(|| "账号不存在".to_string())?;
+    if account.github_access_token != original.github_access_token || account.copilot_token != original.copilot_token {
+        return Ok(account);
     }
-    result
+    let bundle = match result {
+        Ok(bundle) => bundle,
+        Err(error) => {
+            account.quota_query_last_error = Some(error.clone());
+            account.quota_query_last_error_at = Some(chrono::Utc::now().timestamp_millis());
+            if let Err(save_error) = save_account_file(&account) {
+                logger::log_warn(&format!("[Copilot] 记录额度错误失败: {save_error}"));
+            }
+            return Err(error);
+        }
+    };
+    account.copilot_token = bundle.token;
+    account.copilot_plan = bundle.plan;
+    account.copilot_chat_enabled = bundle.chat_enabled;
+    account.copilot_expires_at = bundle.expires_at;
+    account.copilot_refresh_in = bundle.refresh_in;
+    account.copilot_token_based_billing = bundle.token_based_billing;
+    account.copilot_quota_snapshots = bundle.quota_snapshots;
+    account.copilot_quota_reset_date = bundle.quota_reset_date;
+    account.copilot_limited_user_quotas = bundle.limited_user_quotas;
+    account.copilot_limited_user_reset_date = bundle.limited_user_reset_date;
+    account.quota_query_last_error = None;
+    account.quota_query_last_error_at = None;
+    let refreshed_at = now_ts();
+    account.usage_updated_at = Some(refreshed_at);
+    account.last_used = refreshed_at;
+
+    let mut index = load_account_index_checked()?;
+    save_account_file(&account)?;
+    refresh_summary(&mut index, &account);
+    save_account_index(&index)?;
+    Ok(account)
 }
 
 pub async fn refresh_all_tokens(
@@ -355,36 +356,44 @@ pub async fn refresh_all_tokens(
 }
 
 pub fn remove_account(account_id: &str) -> Result<(), String> {
-    let _lock = GHCP_ACCOUNT_INDEX_LOCK
-        .lock()
-        .map_err(|_| "获取 GitHub Copilot 账号锁失败".to_string())?;
-    let path = get_accounts_dir()?.join(format!("{}.json", account_id));
-    let _file_lock = crate::modules::account_file_crypto::lock_account_file_for_write(&path)?;
-    let mut index = load_account_index();
-    index.accounts.retain(|item| item.id != account_id);
-    save_account_index(&index)?;
-    crate::modules::atomic_write::remove_file_locked(&path)
-        .map_err(|error| format!("删除账号文件失败: {error}"))?;
-    Ok(())
+    remove_accounts(&[account_id.to_string()])
 }
 
 pub fn remove_accounts(account_ids: &[String]) -> Result<(), String> {
-    for id in account_ids {
-        remove_account(id)?;
-    }
-    Ok(())
+    crate::modules::provider_account_deletion::remove(
+        &GHCP_ACCOUNT_INDEX_LOCK,
+        crate::modules::provider_account_index::store(&get_accounts_index_path()?)?,
+        account_ids,
+        |ids| {
+            let mut index = load_account_index_checked()?;
+            index
+                .accounts
+                .retain(|item| !ids.contains(item.id.as_str()));
+            Ok(index)
+        },
+    )
 }
 
 pub fn update_account_tags(
     account_id: &str,
     tags: Vec<String>,
 ) -> Result<GitHubCopilotAccount, String> {
-    let mut account = load_account_file(account_id).ok_or_else(|| "账号不存在".to_string())?;
-    account.tags = Some(tags);
-    account.last_used = now_ts();
-    let updated = account.clone();
-    upsert_account_record(account)?;
-    Ok(updated)
+    let _lock = GHCP_ACCOUNT_INDEX_LOCK
+        .lock()
+        .map_err(|_| "获取账号写入锁失败")?;
+    let mut index = load_account_index_checked()?;
+    if !index.accounts.iter().any(|row| row.id == account_id) {
+        return Err("账号不存在".into());
+    }
+    let account: GitHubCopilotAccount = crate::modules::secure_account_storage::update_stored_tags(
+        &get_accounts_dir()?.join(format!("{account_id}.json")),
+        "github_copilot",
+        account_id,
+        Some(tags),
+    )?;
+    refresh_summary(&mut index, &account);
+    save_account_index(&index)?;
+    Ok(account)
 }
 
 pub fn import_from_json(json_content: &str) -> Result<Vec<GitHubCopilotAccount>, String> {
@@ -405,12 +414,12 @@ pub fn import_from_json(json_content: &str) -> Result<Vec<GitHubCopilotAccount>,
     Err("无法解析 JSON 内容".to_string())
 }
 
-pub fn export_accounts(account_ids: &[String]) -> Result<String, String> {
-    let accounts: Vec<GitHubCopilotAccount> = account_ids
-        .iter()
-        .filter_map(|id| load_account_file(id))
-        .collect();
-    serde_json::to_string_pretty(&accounts).map_err(|e| format!("序列化失败: {}", e))
+pub fn export_accounts(
+    account_ids: &[String],
+) -> Result<crate::modules::account_export::Report, String> {
+    crate::modules::account_export::collect(account_ids, load_account_file, |account| {
+        (&account.id, true)
+    })
 }
 
 fn read_vscdb_string_item(conn: &Connection, key: &str) -> Result<Option<String>, String> {

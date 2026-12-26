@@ -1,3 +1,4 @@
+import { ReleaseMarkdown } from '../components/ReleaseMarkdown';
 import { openProxyManagement } from '../utils/proxyManagementNavigation';
 import { SingleSelectFilterDropdown } from '../components/SingleSelectFilterDropdown';
 import { useEffect, useState } from 'react';
@@ -9,9 +10,15 @@ import { SettingsDesktopCliSection } from '../components/SettingsDesktopCliSecti
 import { AntigravityMenuBarQuotaSelect } from '../components/AntigravityMenuBarQuotaSelect';
 import { SingleSelectDropdown } from '../components/SingleSelectDropdown';
 import './settings/Settings.css';
-import { Github, User, Rocket, Save, AlertCircle, RefreshCw, Heart, MessageSquare, FileText, Download, X } from 'lucide-react';
+import { Github, User, Save, AlertCircle, RefreshCw, Heart, MessageSquare, FileText, Download, X } from 'lucide-react';
+import productIcon from '../../src-tauri/icons/256x256.png';
 import type { MenuBarQuotaPlatform, useSettingsPageController } from "./SettingsPage";
 import { SettingsGeneralPanel } from "./SettingsGeneralPanel";
+import { SettingsAppearancePanel } from "./settings/SettingsAppearancePanel";
+import { SettingsPlatformsPanel } from "./settings/SettingsPlatformsPanel";
+import { DataDirectorySetting } from "./settings/DataDirectorySetting";
+import type { PlatformId } from "../types/platform";
+import { Switch } from '../components/ui/Switch';
 
 
 export type SettingsPageViewProps = ReturnType<typeof useSettingsPageController>;
@@ -23,6 +30,10 @@ export function SettingsPageView(props: SettingsPageViewProps) {
     actualPort,
     appVersion,
     defaultPort,
+    externalNetworkEnabled,
+    setExternalNetworkEnabled,
+    webdavAllowedDomains,
+    setWebdavAllowedDomains,
     generateReportToken,
     handleAboutAvatarTap,
     handleCheckUpdate,
@@ -48,8 +59,6 @@ export function SettingsPageView(props: SettingsPageViewProps) {
     releaseHistoryItems,
     releaseHistoryLoading,
     releaseHistoryOpen,
-    releaseHistorySections,
-    renderReleaseHistoryLine,
     reportActualPort,
     reportDefaultPort,
     reportEnabled,
@@ -74,9 +83,12 @@ export function SettingsPageView(props: SettingsPageViewProps) {
     wsEnabled,
     wsPort,
   } = props;
+  const [selectedPlatformId, setSelectedPlatformId] = useState<PlatformId | null>(null);
   const [dataVisited, setDataVisited] = useState(activeTab === 'data');
+  const [platformsVisited, setPlatformsVisited] = useState(activeTab === 'platforms');
   useEffect(() => {
     if (activeTab === 'data') setDataVisited(true);
+    if (activeTab === 'platforms') setPlatformsVisited(true);
   }, [activeTab]);
   return (
     <main className="main-content">
@@ -87,6 +99,8 @@ export function SettingsPageView(props: SettingsPageViewProps) {
             value={activeTab}
             options={[
               { value: 'general', label: t('settings.tabs.general') },
+              { value: 'appearance', label: t('settings.tabs.appearance', '外观') },
+              { value: 'platforms', label: t('settings.tabs.platforms', '平台设置') },
               { value: 'network', label: t('settings.tabs.network') },
               { value: 'data', label: t('settings.tabs.data', '数据管理') },
               { value: 'about', label: t('settings.tabs.about') },
@@ -102,7 +116,19 @@ export function SettingsPageView(props: SettingsPageViewProps) {
           >
             {t('settings.tabs.general')}
           </button>
-          <button 
+          <button
+            className={`filter-tab ${activeTab === 'appearance' ? 'active' : ''}`}
+            onClick={() => setActiveTab('appearance')}
+          >
+            {t('settings.tabs.appearance', '外观')}
+          </button>
+          <button
+            className={`filter-tab ${activeTab === 'platforms' ? 'active' : ''}`}
+            onClick={() => setActiveTab('platforms')}
+          >
+            {t('settings.tabs.platforms', '平台设置')}
+          </button>
+          <button
             className={`filter-tab ${activeTab === 'network' ? 'active' : ''}`}
             onClick={() => setActiveTab('network')}
           >
@@ -127,11 +153,32 @@ export function SettingsPageView(props: SettingsPageViewProps) {
       <div className="settings-container">
         <div className="settings-content">
         {/* === General Tab === */}
-        {activeTab === 'general' && <SettingsGeneralPanel {...props} />}
+        {activeTab === 'general' && (
+          <div className="anim-tab-enter">
+            <SettingsGeneralPanel {...props} />
+          </div>
+        )}
+        {activeTab === 'appearance' && (
+          <div className="anim-tab-enter">
+            <SettingsAppearancePanel {...props} />
+          </div>
+        )}
+        {(platformsVisited || activeTab === 'platforms') && (
+          <div className="anim-layered" hidden={activeTab !== 'platforms'}>
+            <SettingsPlatformsPanel
+              {...props}
+              selectedPlatformId={selectedPlatformId}
+              onSelectedPlatformChange={setSelectedPlatformId}
+            />
+          </div>
+        )}
 
         {(dataVisited || activeTab === 'data') && (
-          <div hidden={activeTab !== 'data'}>
-            <SettingsStorageOverviewSection />
+          <div className="anim-layered" hidden={activeTab !== 'data'}>
+            <div className="settings-group">
+              <DataDirectorySetting />
+            </div>
+            <SettingsStorageOverviewSection active={activeTab === 'data'} />
             <SettingsAccountTransferSection />
             <SettingsWebdavSyncSection />
           </div>
@@ -139,7 +186,7 @@ export function SettingsPageView(props: SettingsPageViewProps) {
 
         {/* === Network Tab === */}
         {activeTab === 'network' && (
-          <>
+          <div className="anim-tab-enter">
             <div className="group-title">Antigravity Cockpit API</div>
             <div className="settings-group">
               <div className="settings-row">
@@ -148,20 +195,16 @@ export function SettingsPageView(props: SettingsPageViewProps) {
                   <div className="row-desc">{t('settings.network.wsServiceDesc')}</div>
                 </div>
                 <div className="row-control">
-                  <label className="switch">
-                    <input 
-                      type="checkbox" 
-                      checked={wsEnabled} 
-                      onChange={(e) => setWsEnabled(e.target.checked)} 
-                    />
-                    <span className="slider"></span>
-                  </label>
+                  <Switch
+                    checked={wsEnabled}
+                    onChange={(e) => setWsEnabled(e.target.checked)}
+                  />
                 </div>
               </div>
 
               {wsEnabled && (
                 <>
-                  <div className="settings-row" style={{ animation: 'fadeUp 0.3s ease both' }}>
+                  <div className="settings-row anim-fade-up">
                     <div className="row-label">
                       <div className="row-title">{t('settings.network.preferredPort')}</div>
                       <div className="row-desc">
@@ -182,7 +225,7 @@ export function SettingsPageView(props: SettingsPageViewProps) {
                   </div>
                   
                   {actualPort && (
-                    <div className="settings-row" style={{ animation: 'fadeUp 0.3s ease both' }}>
+                    <div className="settings-row anim-fade-up">
                       <div className="row-label">
                         <div className="row-title">{t('settings.network.currentPort')}</div>
                         <div className="row-desc">
@@ -216,21 +259,17 @@ export function SettingsPageView(props: SettingsPageViewProps) {
                   <div className="row-desc">{t('settings.network.reportServiceDesc')}</div>
                 </div>
                 <div className="row-control">
-                  <label className="switch">
-                    <input
-                      type="checkbox"
-                      checked={reportEnabled}
-                      disabled={networkSaving}
-                      onChange={(e) => setReportEnabled(e.target.checked)}
-                    />
-                    <span className="slider"></span>
-                  </label>
+                  <Switch
+                    checked={reportEnabled}
+                    disabled={networkSaving}
+                    onChange={(e) => setReportEnabled(e.target.checked)}
+                  />
                 </div>
               </div>
 
               {reportEnabled && (
                 <>
-                  <div className="settings-row" style={{ animation: 'fadeUp 0.3s ease both' }}>
+                  <div className="settings-row anim-fade-up">
                     <div className="row-label">
                       <div className="row-title">{t('settings.network.reportPort')}</div>
                       <div className="row-desc">
@@ -251,7 +290,7 @@ export function SettingsPageView(props: SettingsPageViewProps) {
                     </div>
                   </div>
 
-                  <div className="settings-row" style={{ animation: 'fadeUp 0.3s ease both' }}>
+                  <div className="settings-row anim-fade-up">
                     <div className="row-label">
                       <div className="row-title">{t('settings.network.reportToken')}</div>
                       <div className="row-desc">{t('settings.network.reportTokenDesc')}</div>
@@ -277,7 +316,7 @@ export function SettingsPageView(props: SettingsPageViewProps) {
                   </div>
 
                   {reportActualPort && (
-                    <div className="settings-row" style={{ animation: 'fadeUp 0.3s ease both' }}>
+                    <div className="settings-row anim-fade-up">
                       <div className="row-label">
                         <div className="row-title">{t('settings.network.currentPort')}</div>
                         <div className="row-desc">
@@ -301,7 +340,7 @@ export function SettingsPageView(props: SettingsPageViewProps) {
                     </div>
                   )}
 
-                  {reportRawPreviewUrl && <div className="settings-row" style={{ animation: 'fadeUp 0.3s ease both' }}>
+                  {reportRawPreviewUrl && <div className="settings-row anim-fade-up">
                     <div className="row-label">
                       <div className="row-title">{t('settings.network.reportUrlPreview')}</div>
                       <div className="row-desc">
@@ -331,7 +370,7 @@ export function SettingsPageView(props: SettingsPageViewProps) {
                     </div>
                   </div>}
 
-                  <div className="settings-row" style={{ animation: 'fadeUp 0.3s ease both' }}>
+                  <div className="settings-row anim-fade-up">
                     <div className="row-label">
                       <div className="row-title">{t('settings.network.firewallHintTitle')}</div>
                       <div className="row-desc">{t('settings.network.firewallHint')}</div>
@@ -339,6 +378,51 @@ export function SettingsPageView(props: SettingsPageViewProps) {
                   </div>
                 </>
               )}
+            </div>
+
+            <div className="group-title">{t('settings.network.externalTitle', '外部网络')}</div>
+            <div className="settings-group">
+              <div className="settings-row">
+                <div className="row-label">
+                  <div className="row-title">
+                    {t('settings.general.externalNetwork', '允许外连')}
+                  </div>
+                  <div className="row-desc">
+                    {t(
+                      'settings.general.externalNetworkDesc',
+                      '关闭后阻断 WebDAV 同步与 OpenRouter 用量刷新（不影响应用更新等其他网络）'
+                    )}
+                  </div>
+                </div>
+                <div className="row-control">
+                  <Switch
+                    checked={externalNetworkEnabled}
+                    onChange={(e) => setExternalNetworkEnabled(e.target.checked)}
+                  />
+                </div>
+              </div>
+
+              <div className="settings-row">
+                <div className="row-label">
+                  <div className="row-title">
+                    {t('settings.general.webdavAllowedDomains', 'WebDAV 域名白名单')}
+                  </div>
+                  <div className="row-desc">
+                    {t(
+                      'settings.general.webdavAllowedDomainsDesc',
+                      '逗号分隔；留空不限制。非空时同步 URL 主机必须匹配'
+                    )}
+                  </div>
+                </div>
+                <div className="row-control">
+                  <input
+                    className="settings-input"
+                    value={webdavAllowedDomains}
+                    onChange={(e) => setWebdavAllowedDomains(e.target.value)}
+                    placeholder="example.com, dav.example.org"
+                  />
+                </div>
+              </div>
             </div>
 
             <div className="settings-group">
@@ -376,19 +460,19 @@ export function SettingsPageView(props: SettingsPageViewProps) {
                     <Save size={16} /> {networkSaving ? t('common.saving') : t('settings.saveSettings')}
                 </button>
             </div>
-          </>
+          </div>
         )}
 
         {/* === About Tab === */}
         {activeTab === 'about' && (
-          <div className="about-container">
+          <div className="about-container anim-layered">
             <div className="about-logo-section">
               <div
                 className={`app-icon-squircle${showUnlockFireworks ? ' unlock-fireworks-active' : ''}`}
                 onClick={handleAboutAvatarTap}
                 onMouseDown={(event) => event.preventDefault()}
               >
-                <Rocket size={40} />
+                <img src={productIcon} alt="" className="app-icon-squircle-image" draggable={false} />
               </div>
               <div className="app-info">
                 <h2>{t('settings.about.appName')}</h2>
@@ -685,26 +769,7 @@ export function SettingsPageView(props: SettingsPageViewProps) {
                         </button>
                       </div>
                     </div>
-                    <div className="settings-release-history-sections">
-                      {releaseHistorySections.map((section) => {
-                        const lines = item[section.key];
-                        if (!Array.isArray(lines) || lines.length === 0) {
-                          return null;
-                        }
-                        return (
-                          <section key={`${item.version}-${section.key}`} className="settings-release-history-section">
-                            <h3>{section.label}</h3>
-                            <ul>
-                              {lines.map((line, index) => (
-                                <li key={`${item.version}-${section.key}-${index}`}>
-                                  {renderReleaseHistoryLine(line)}
-                                </li>
-                              ))}
-                            </ul>
-                          </section>
-                        );
-                      })}
-                    </div>
+                    <ReleaseMarkdown markdown={item.markdown} />
                   </article>
                 ))}
             </div>

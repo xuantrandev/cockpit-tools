@@ -1,8 +1,9 @@
+import '../styles/pages/wakeup-verification.css';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { invoke } from '@tauri-apps/api/core';
-import { listen, UnlistenFn } from '@tauri-apps/api/event';
+import { subscribeTauriEvent } from "../utils/tauriEventListener";
 import { confirm as confirmDialog } from '@tauri-apps/plugin-dialog';
-import { openUrl } from '@tauri-apps/plugin-opener';
+import { AntigravityErrorActions } from '../components/antigravity/AntigravityErrorDialog';
 import { ShieldCheck, X } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
 import { SingleSelectDropdown } from '../components/SingleSelectDropdown';
@@ -14,7 +15,6 @@ import { MultiSelectFilterDropdown, type MultiSelectFilterOption } from '../comp
 import { useAccountStore } from '../stores/useAccountStore';
 import { Page } from '../types/navigation';
 import {
-  collectAntigravityQuotaModelKeys,
   filterAntigravityModelOptions,
   getAntigravityModelDisplayName,
   getPreferredAntigravityWakeupModelId,
@@ -382,15 +382,7 @@ export function WakeupVerificationPage({ onNavigate }: WakeupVerificationPagePro
     [filteredConfigAccountIds.length, selectedVisibleAccountsCount],
   );
 
-  const quotaModelKeys = useMemo(() => collectAntigravityQuotaModelKeys(accounts), [accounts]);
-  const filteredModels = useMemo(
-    () =>
-      filterAntigravityModelOptions(availableModels, {
-        allowedModelKeys: quotaModelKeys,
-        includeNonRecommended: false,
-      }),
-    [availableModels, quotaModelKeys],
-  );
+  const filteredModels = availableModels;
 
   const preferredDefaultModelId = useMemo(
     () => getPreferredAntigravityWakeupModelId(filteredModels),
@@ -515,14 +507,10 @@ export function WakeupVerificationPage({ onNavigate }: WakeupVerificationPagePro
     [accountById],
   );
 
-  const fetchModels = async (accountList: typeof accounts = accounts) => {
-    const allowedModelKeys = collectAntigravityQuotaModelKeys(accountList);
+  const fetchModels = async () => {
     try {
       const models = await invoke<AvailableModel[]>('fetch_available_models');
-      const filtered = filterAntigravityModelOptions(models || [], {
-        allowedModelKeys,
-        includeNonRecommended: false,
-      });
+      const filtered = filterAntigravityModelOptions(models || []);
       if (filtered.length > 0) {
         setAvailableModels(filtered);
       } else {
@@ -552,8 +540,7 @@ export function WakeupVerificationPage({ onNavigate }: WakeupVerificationPagePro
       try {
         await fetchAccounts();
         if (!active) return;
-        const latestAccounts = useAccountStore.getState().accounts;
-        await fetchModels(latestAccounts);
+        await fetchModels();
       } catch (error) {
         if (!active) return;
         setNotice({ text: String(error), tone: 'error' });
@@ -628,8 +615,7 @@ export function WakeupVerificationPage({ onNavigate }: WakeupVerificationPagePro
   }, [partiallyVisibleAccountsSelected]);
 
   useEffect(() => {
-    let unlisten: UnlistenFn | undefined;
-    listen<WakeupVerificationProgressPayload>('wakeup://verification-progress', (event) => {
+    return subscribeTauriEvent<WakeupVerificationProgressPayload>('wakeup://verification-progress', (event) => {
       const payload = event.payload;
       if (!payload?.batchId) return;
 
@@ -652,15 +638,7 @@ export function WakeupVerificationPage({ onNavigate }: WakeupVerificationPagePro
         if (detailMode !== 'running') return prev;
         return payload.batchId;
       });
-    }).then((fn) => {
-      unlisten = fn;
     });
-
-    return () => {
-      if (unlisten) {
-        unlisten();
-      }
-    };
   }, [detailMode]);
 
   const closeConfigModal = () => {
@@ -874,26 +852,6 @@ export function WakeupVerificationPage({ onNavigate }: WakeupVerificationPagePro
     const date = new Date(timestamp);
     if (Number.isNaN(date.getTime())) return t('wakeup.format.none');
     return date.toLocaleString(locale);
-  };
-
-  const copyText = async (text: string) => {
-    try {
-      await navigator.clipboard.writeText(text);
-      setNotice({ text: t('wakeup.errorUi.copySuccess'), tone: 'success' });
-    } catch (error) {
-      console.error('复制失败:', error);
-      setNotice({ text: t('wakeup.errorUi.copyFailed'), tone: 'error' });
-    }
-  };
-
-  const openValidationUrl = async (url: string) => {
-    try {
-      await openUrl(url);
-    } catch (error) {
-      console.error('打开验证地址失败:', error);
-      setNotice({ text: t('wakeup.errorUi.openFailed'), tone: 'error' });
-      window.open(url, '_blank', 'noopener,noreferrer');
-    }
   };
 
   const ensureWakeupRuntimeReady = useCallback(async (options?: {
@@ -1116,29 +1074,6 @@ export function WakeupVerificationPage({ onNavigate }: WakeupVerificationPagePro
     });
   };
 
-  const renderValidationActions = (item: WakeupVerificationStateItem) => {
-    if (!item.validationUrl) return null;
-    const formattedUrl = formatGoogleValidationUrl(item.validationUrl, item.accountEmail);
-    return (
-      <div className="verification-inline-actions">
-        <button
-          type="button"
-          className="btn btn-secondary btn-sm"
-          onClick={() => openValidationUrl(formattedUrl)}
-        >
-          {t('wakeup.errorUi.completeVerification')}
-        </button>
-        <button
-          type="button"
-          className="btn btn-secondary btn-sm"
-          onClick={() => copyText(formattedUrl)}
-        >
-          {t('wakeup.errorUi.copyValidationUrl')}
-        </button>
-      </div>
-    );
-  };
-
   const renderDetailMessage = (item: WakeupVerificationStateItem) => {
     const normalizedStatus = normalizeStatus(item.status);
     if (normalizedStatus === STATUS_SUCCESS || normalizedStatus === STATUS_RUNNING) {
@@ -1341,7 +1276,6 @@ export function WakeupVerificationPage({ onNavigate }: WakeupVerificationPagePro
                   <li>{t('wakeup.verification.runHint.line1')}</li>
                   <li>{t('wakeup.verification.runHint.line2')}</li>
                   <li>{t('wakeup.verification.runHint.line3')}</li>
-                  <li>{t('wakeup.verification.runHint.line4')}</li>
                 </ul>
               </div>
               <div className="wakeup-form-group">
@@ -1544,24 +1478,10 @@ export function WakeupVerificationPage({ onNavigate }: WakeupVerificationPagePro
                             : ''}
                         </div>
                         {renderDetailMessage(item)}
-                        {item.validationUrl ? renderValidationActions(item) : null}
-                        {item.appealUrl ? (
-                          <div className="verification-inline-actions">
-                            <button
-                              type="button"
-                              className="btn btn-secondary btn-sm"
-                              onClick={() => openValidationUrl(item.appealUrl!)}
-                            >
-                              {t('wakeup.errorUi.submitAppeal')}
-                            </button>
-                            <button
-                              type="button"
-                              className="btn btn-secondary btn-sm"
-                              onClick={() => copyText(item.appealUrl!)}
-                            >
-                              {t('wakeup.errorUi.copyAppealUrl')}
-                            </button>
-                          </div>
+                        {(item.lastMessage && item.status !== STATUS_SUCCESS && item.status !== STATUS_RUNNING) || item.validationUrl || item.appealUrl ? (
+                          <AntigravityErrorActions accountId={item.accountId}
+                            message={item.lastMessage ?? undefined} appealUrl={item.appealUrl}
+                            validationUrl={formatGoogleValidationUrl(item.validationUrl || '', item.accountEmail)} />
                         ) : null}
                       </li>
                     );

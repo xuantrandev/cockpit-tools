@@ -1,3 +1,5 @@
+import { isCodexApiServiceAcpMember } from './codexApiServiceAccountView';
+import type { CodexLocalAccessUsageEvent } from '../types/codexLocalAccess';
 import type { CodexAuthorizationFallbackTrace, CodexLocalAccessRequestDetail, CodexLocalAccessRequestPayload, CodexServiceTierAdaptation } from '../types/codexLocalAccess';
 
 /** Only explicit gateway evidence establishes an adaptation, not response tier or route. */
@@ -35,6 +37,12 @@ export function requestAuthorizationRouteKey(accountId?: string | null, authoriz
   if (!id) return 'common.unknown';
   return id.startsWith('chatgpt_plan_')
     ? 'codex.requestDiagnostics.routeOfficial' : 'codex.requestDiagnostics.routeLocal';
+}
+
+export function recordedReasoningLabel(mode: string, translate: (key: string) => string): string {
+  if (mode === 'unspecified') return translate('codex.requestDiagnostics.reasoning.unspecified');
+  if (mode === 'unknown') return translate('codex.requestDiagnostics.reasoning.unknown');
+  return mode === 'persistent' ? 'Persistent' : mode;
 }
 
 export function requestedServiceTierLabelKey(tier: string): string | null {
@@ -136,4 +144,16 @@ export function requestTimeoutDiagnostic(
     return { ...diagnostic, largeRequestSize: formatLargeRequestMb(requestBytes) };
   }
   return diagnostic;
+}
+
+// Earlier logs can have no measurement at all. Never infer a measured zero
+// from an empty ACP handoff, or hide an explicitly recorded zero.
+export function requestUsageStatus(event: Pick<CodexLocalAccessUsageEvent,
+  'accountId' | 'tokenBreakdown' | 'totalTokens' | 'inputTokens' | 'outputTokens'>) {
+  if (event.tokenBreakdown?.quality === 'unknown') {
+    return event.tokenBreakdown.acp?.tool_handoff ? 'codex.apiService.logs.turnAccounting' : 'common.unknown';
+  }
+  if (!event.tokenBreakdown && event.totalTokens === 0 && event.inputTokens === 0 && event.outputTokens === 0
+    && isCodexApiServiceAcpMember(event.accountId)) return 'common.unknown';
+  return null;
 }

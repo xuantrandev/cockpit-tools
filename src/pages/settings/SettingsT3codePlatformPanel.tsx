@@ -2,9 +2,14 @@ import { RefreshCw } from 'lucide-react';
 import { T3codeNativeSettingsPanel } from '../../components/t3code/T3codeNativeSettings';
 import type { SettingsGeneralPanelProps } from '../SettingsGeneralPanel';
 import { PlatformSettingsSection } from './PlatformSettingsSection';
+import { Switch } from '../../components/ui/Switch';
 
-export function SettingsT3codePlatformPanel(props: SettingsGeneralPanelProps) {
+export function SettingsT3codePlatformPanel(
+  props: SettingsGeneralPanelProps & { active?: boolean; keepMounted?: boolean },
+) {
   const {
+    active,
+    keepMounted,
     getResetLabelByTarget,
     handlePickAppPath,
     handleResetAppPath,
@@ -18,7 +23,7 @@ export function SettingsT3codePlatformPanel(props: SettingsGeneralPanelProps) {
   } = props;
 
   return (
-    <PlatformSettingsSection platformId="t3code" order={platformSettingsOrder.t3code}>
+    <PlatformSettingsSection platformId="t3code" order={platformSettingsOrder.t3code} active={active} keepMounted={keepMounted}>
       <div className="group-title">{t('settings.general.t3codeTitle', 'T3 Code 设置')}</div>
       <div className="settings-group">
         <T3codeNativeSettingsPanel />
@@ -33,14 +38,10 @@ export function SettingsT3codePlatformPanel(props: SettingsGeneralPanelProps) {
             </div>
           </div>
           <div className="row-control">
-            <label className="switch">
-              <input
-                type="checkbox"
-                checked={t3codeAppUiInjectionEnabled}
-                onChange={(e) => setT3codeAppUiInjectionEnabled(e.target.checked)}
-              />
-              <span className="slider"></span>
-            </label>
+            <Switch
+              checked={t3codeAppUiInjectionEnabled}
+              onChange={(e) => setT3codeAppUiInjectionEnabled(e.target.checked)}
+            />
           </div>
         </div>
 

@@ -1,18 +1,14 @@
+import { accountExporter } from './accountExport';
+import { invokeProviderJsonImport, type ProviderImportProgress } from './providerJsonImport';
 import { invoke } from '@tauri-apps/api/core';
 import i18n from '../i18n';
 import type { WorkbuddyAccount } from '../types/workbuddy';
 import type { CheckinResponse, CheckinStatusResponse } from '../types/codebuddy';
-
-const REAUTH_REQUIRED = 'WORKBUDDY_REAUTH_REQUIRED';
-
-export function workbuddyNeedsReauthorization(account: WorkbuddyAccount): boolean {
-  return account.quota_query_last_error === REAUTH_REQUIRED;
-}
+import { isWorkbuddyAuthError } from '../utils/workbuddyAuth';
 
 export function workbuddyAuthError(error: unknown): never {
+  if (isWorkbuddyAuthError(error)) throw new Error(i18n.t('common.shared.quota.authExpired'));
   switch (String(error)) {
-    case REAUTH_REQUIRED:
-      throw new Error(i18n.t('common.shared.oauth.reauthorizationRequired'));
     case 'WORKBUDDY_REAUTH_ACCOUNT_MISMATCH':
       throw new Error(i18n.t('common.shared.oauth.reauthorizationAccountMismatch'));
     default:
@@ -80,17 +76,18 @@ export async function deleteWorkbuddyAccounts(accountIds: string[]): Promise<voi
   return await invoke('delete_workbuddy_accounts', { accountIds });
 }
 
-export async function importWorkbuddyFromJson(jsonContent: string): Promise<WorkbuddyAccount[]> {
-  return await invoke('import_workbuddy_from_json', { jsonContent });
+export async function importWorkbuddyFromJson(
+  jsonContent: string,
+  onProgress?: ProviderImportProgress,
+): Promise<WorkbuddyAccount[]> {
+  return invokeProviderJsonImport('import_workbuddy_from_json', jsonContent, onProgress);
 }
 
 export async function importWorkbuddyFromLocal(): Promise<WorkbuddyAccount[]> {
   return await invoke('import_workbuddy_from_local');
 }
 
-export async function exportWorkbuddyAccounts(accountIds: string[]): Promise<string> {
-  return await invoke('export_workbuddy_accounts', { accountIds });
-}
+export const exportWorkbuddyAccounts = accountExporter('export_workbuddy_accounts');
 
 export async function refreshWorkbuddyToken(accountId: string): Promise<WorkbuddyAccount> {
   const account = await invoke<WorkbuddyAccount>('refresh_workbuddy_token', { accountId });

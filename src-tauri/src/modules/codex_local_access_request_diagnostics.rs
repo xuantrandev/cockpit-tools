@@ -280,7 +280,19 @@ fn diagnostic_sensitive_field(key: &str) -> bool {
     )
 }
 
-fn redact_diagnostic_json(value: &mut Value, depth: usize) {
+fn redact_diagnostic_json(value: &mut Value) {
+    let protected = crate::modules::codex_native_api::ProtectedCalls::for_request(value);
+    redact_diagnostic_fields(value, 0, &protected);
+}
+
+fn redact_diagnostic_fields(
+    value: &mut Value,
+    depth: usize,
+    protected: &crate::modules::codex_native_api::ProtectedCalls,
+) {
+    if protected.contains(value) && value.get("arguments").is_some() {
+        value["arguments"] = Value::String("[REDACTED]".into());
+    }
     if depth >= 48 {
         *value = Value::String("[omitted: nesting limit]".into());
         return;
@@ -291,13 +303,13 @@ fn redact_diagnostic_json(value: &mut Value, depth: usize) {
                 if diagnostic_sensitive_field(key) {
                     *value = Value::String("[REDACTED]".into());
                 } else {
-                    redact_diagnostic_json(value, depth + 1);
+                    redact_diagnostic_fields(value, depth + 1, protected);
                 }
             }
         }
         Value::Array(array) => {
             for value in array {
-                redact_diagnostic_json(value, depth + 1);
+                redact_diagnostic_fields(value, depth + 1, protected);
             }
         }
         _ => {}
@@ -413,7 +425,7 @@ fn normalize_request_diagnostics(
         // The private sidecar emits already-redacted truncated snapshots. Full JSON is
         // redacted again here; unparseable, untrusted complete bodies are never persisted.
         if let Ok(mut value) = serde_json::from_str::<Value>(&payload.body) {
-            redact_diagnostic_json(&mut value, 0);
+            redact_diagnostic_json(&mut value);
             payload.body =
                 serde_json::to_string(&value).unwrap_or_else(|_| "[omitted: serialization]".into());
         } else if !payload.truncated {
@@ -644,6 +656,9 @@ fn merge_request_diagnostics(
                 // A later completion snapshot may omit optional provenance.
                 // Retain it only for the very same account/model/attempt.
                 if same_attempt && old.model_id == attempt.model_id {
+                    attempt.client_reasoning = attempt.client_reasoning.or(old.client_reasoning);
+                    attempt.upstream_reasoning = attempt.upstream_reasoning.or(old.upstream_reasoning);
+                    attempt.session_affinity = attempt.session_affinity.or(old.session_affinity);
                     attempt.authorization_route = attempt.authorization_route.or_else(|| old.authorization_route.clone());
                     attempt.authorization_fallback = attempt.authorization_fallback.or_else(|| old.authorization_fallback.clone());
                     attempt.upstream_request_id = attempt.upstream_request_id.or_else(|| old.upstream_request_id.clone());
@@ -861,7 +876,7 @@ fn run_request_diagnostics_writer(receiver: std::sync::mpsc::Receiver<RequestDia
     }
 }
 
-pub async fn get_local_access_request_detail(
+async fn load_local_access_request_detail(
     request_id: String,
 ) -> Result<Option<CodexLocalAccessRequestDetail>, String> {
     let request_id = request_id.trim().to_string();
@@ -923,8 +938,7 @@ pub async fn update_local_access_request_payload_logging(
     REQUEST_PAYLOAD_SETTINGS_REVISION.fetch_add(1, Ordering::SeqCst);
     schedule_request_payload_settings_sync();
     emit_local_access_state_updated();
-    let runtime = gateway_runtime().lock().await;
-    Ok(build_state_snapshot(&runtime))
+    snapshot_state_without_gateway_reload().await
 }
 
 fn persist_request_payload_logging_at_path(path: &Path, enabled: bool) -> Result<i64, String> {
@@ -1053,4 +1067,21 @@ pub async fn clear_local_access_request_payloads() -> Result<u64, String> {
     })
     .await
     .map_err(|error| format!("清除请求正文任务失败: {error}"))?
+}
+
+#[cfg(test)]
+#[test]
+fn acp_codex_sensitive_call_arguments_are_removed_before_diagnostic_truncation() {
+    let mut body = serde_json::json!({"input":[
+        {"type":"additional_tools","tools":[{"type":"namespace","name":"ns","tools":[
+            {"type":"function","name":"test","parameters":{"properties":{"data":{"encrypted":true}}}}
+        ]}]},
+        {"type":"function_call","name":"test","namespace":"ns","arguments":"secret1"},
+        {"type":"function_call","name":"test","arguments":"visible"},
+        {"type":"function_call","name":"send_message","arguments":"secret2"},
+        {"type":"function_call","name":"other","encrypted_function_args":["data"],"arguments":"secret3"}
+    ]});
+    redact_diagnostic_json(&mut body);
+    assert!(!body.to_string().contains("secret"));
+    assert_eq!(body["input"][2]["arguments"], "visible");
 }

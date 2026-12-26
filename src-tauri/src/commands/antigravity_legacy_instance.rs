@@ -38,7 +38,7 @@ fn resolve_local_account_id() -> Option<String> {
         match resolve_auth_mode() {
             AntigravityDesktopAuthMode::SystemCredential => {
                 if let Ok(Some(system_credential)) =
-                    modules::antigravity_credential::read_antigravity_system_credential()
+                    modules::antigravity_credential::read_antigravity_desktop_credential()
                 {
                     if let Ok(accounts) = modules::list_accounts() {
                         for account in accounts {
@@ -299,7 +299,7 @@ pub async fn antigravity_legacy_start_instance(
         let _permit = modules::account::try_begin_antigravity_switch(
             &modules::account::ANTIGRAVITY_SWITCH_GATE,
         )?;
-        modules::process::ensure_antigravity_legacy_launch_path_configured()?;
+        super::system::antigravity_client_version::desktop().await?;
         let default_dir = modules::antigravity_legacy_instance::get_default_user_data_dir()?;
         let default_dir_str = default_dir.to_string_lossy().to_string();
         let default_settings = modules::antigravity_legacy_instance::load_default_settings()?;
@@ -312,6 +312,9 @@ pub async fn antigravity_legacy_start_instance(
             Some(id) => modules::antigravity_proxy::launch_proxy(id).await?,
             None => modules::antigravity_proxy::LaunchProxy::Follow,
         };
+        if let Some(account_id) = default_bind_account_id.as_deref() {
+            modules::account::prepare_antigravity_switch(account_id).await?;
+        }
         let extra_args = modules::process::antigravity_restart_args(
             AntigravityRestartClient::Desktop,
             default_dir_str.clone(),
@@ -332,7 +335,6 @@ pub async fn antigravity_legacy_start_instance(
         )?;
         let _ = modules::antigravity_legacy_instance::update_default_pid(None)?;
         if let Some(ref account_id) = default_bind_account_id {
-            let _ = modules::prepare_account_for_injection(account_id).await?;
             modules::antigravity_legacy_instance::inject_account_to_profile(
                 &default_dir,
                 account_id,
@@ -391,6 +393,7 @@ async fn start_named_instance(
         .iter()
         .find(|item| item.id == instance_id)
         .ok_or("实例不存在")?;
+    super::system::antigravity_client_version::desktop().await?;
     let mut selected = instance.clone();
     if let Some(account_id) = account_id.as_ref() {
         selected.bind_account_id = Some(account_id.clone());
@@ -398,6 +401,11 @@ async fn start_named_instance(
     let instance = &selected;
 
     if !launch {
+        if let Some(id) = account_id.clone() {
+            tokio::task::spawn_blocking(move || modules::account::load_account(&id)?.require_saved_login())
+                .await
+                .map_err(|error| error.to_string())??;
+        }
         let updated = modules::antigravity_legacy_instance::update_instance(
             modules::antigravity_legacy_instance::UpdateInstanceParams {
                 instance_id: instance.id.clone(), name: None, working_dir: None, extra_args: None,
@@ -478,7 +486,7 @@ async fn start_named_instance(
         None => modules::antigravity_proxy::LaunchProxy::Follow,
     };
     let account = match bound_account_id.as_deref() {
-        Some(id) => Some(modules::prepare_account_for_injection(id).await?),
+        Some(id) => Some(modules::account::prepare_antigravity_switch(id).await?),
         None => None,
     };
     #[cfg(target_os = "windows")]

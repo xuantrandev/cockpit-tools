@@ -382,24 +382,7 @@ pub fn handle_window_close(
     match action.as_str() {
         "minimize" => {
             let config = config::get_user_config();
-            if !config.show_tray_icon {
-                return window.minimize().map_err(|err| err.to_string());
-            }
-            #[cfg(target_os = "windows")]
-            if crate::has_enabled_periodic_account_refresh(&config) {
-                window.hide().map_err(|err| err.to_string())?;
-                modules::process_memory::sync_main_webview_memory_target(window.app_handle());
-                let _ = modules::tray::update_tray_menu(window.app_handle());
-                return Ok(());
-            }
-            if let Err(err) = modules::floating_card_window::destroy_main_window_to_tray(&window) {
-                modules::logger::log_warn(&format!("[Window] 销毁主窗口失败，回退隐藏: {}", err));
-                let _ = window.hide();
-                #[cfg(target_os = "windows")]
-                modules::process_memory::sync_main_webview_memory_target(window.app_handle());
-                modules::process_memory::trim_idle_process_memory();
-            }
-            modules::logger::log_info("[Window] 窗口已关闭到托盘");
+            crate::minimize_or_hide_main_window_on_close(&window, &config)?;
         }
         "quit" => {
             modules::floating_card_window::request_app_exit();
@@ -687,4 +670,30 @@ pub async fn save_user_memory_list(
 #[tauri::command]
 pub fn get_local_timezone() -> i64 {
     chrono::Local::now().offset().local_minus_utc() as i64 / 60
+}
+
+#[tauri::command]
+pub async fn sync_main_window_theme(
+    app: tauri::AppHandle,
+    is_dark: bool,
+    background_color: Option<String>,
+) -> Result<(), String> {
+    let appearance =
+        modules::main_window_theme::update_saved_appearance(is_dark, background_color.as_deref());
+    #[cfg(target_os = "windows")]
+    {
+        use tauri::Manager;
+        let app_for_task = app.clone();
+        app.run_on_main_thread(move || {
+            if let Some(main) = app_for_task.get_webview_window("main") {
+                modules::main_window_theme::apply_appearance_to_window(&main, appearance);
+            }
+        })
+        .map_err(|err| format!("同步主窗口主题失败: {}", err))?;
+    }
+    #[cfg(not(target_os = "windows"))]
+    {
+        let _ = (app, appearance);
+    }
+    Ok(())
 }

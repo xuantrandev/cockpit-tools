@@ -78,50 +78,11 @@
   margin-bottom: 10px;
 }
 
-.release-notes-content {
-  max-height: 200px;
+.update-modal .release-notes-content {
+  max-height: min(640px, 60vh);
+  overflow-wrap: anywhere;
   overflow-y: auto;
   padding-right: 8px;
-}
-
-.release-notes-list {
-  margin: 0;
-  padding: 0;
-  list-style: none;
-}
-
-.release-notes-heading {
-  font-size: 12px;
-  font-weight: 600;
-  color: var(--text-secondary);
-  margin: 8px 0 6px;
-  text-transform: uppercase;
-  letter-spacing: 0.03em;
-}
-
-.release-notes-heading:first-child {
-  margin-top: 0;
-}
-
-.release-notes-item {
-  font-size: 13px;
-  color: var(--text-secondary);
-  line-height: 1.5;
-  padding: 4px 0 4px 16px;
-  position: relative;
-}
-
-.release-notes-item::before {
-  content: '•';
-  position: absolute;
-  left: 0;
-  color: var(--primary);
-  font-weight: bold;
-}
-
-.release-notes-item strong {
-  color: var(--text-primary);
-  font-weight: 600;
 }
 
 /* Scrollbar styling */
@@ -195,6 +156,23 @@
   font-size: 12px;
   color: var(--text-muted);
   text-align: center;
+}
+
+.update-deb-help {
+  display: grid;
+  gap: 6px;
+  font-size: 13px;
+  line-height: 1.5;
+  color: var(--text-secondary);
+}
+
+.update-deb-help code {
+  padding: 8px 10px;
+  border-radius: 6px;
+  background: var(--bg-tertiary);
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  user-select: all;
 }
 
 /* Update Status Messages */

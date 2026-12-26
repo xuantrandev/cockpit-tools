@@ -45,6 +45,87 @@ let socket;
     check(result.initial.find(x => x.id === 'textarea').hidden === null, 'Textarea should stay on the native scrollbar: ' + JSON.stringify(result.initial));
     check(result.initial.find(x => x.id === 'absolute').position === 'absolute', 'Position changed');
     check(result.initial.find(x => x.id === 'react-scroll').children === 20, 'React children changed');
+    // Background updates can keep replacing rows while animation frames are paused.
+    await ev(`(async () => {
+        const mount = document.getElementById('mount');
+        const raf = window.requestAnimationFrame;
+        window.requestAnimationFrame = () => -1; // Hold the scan until visibility changes.
+        window.restoreFrames = () => { window.requestAnimationFrame = raf; };
+        window.removedRows = [];
+        const replaceRow = () => {
+            const row = document.createElement('div');
+            mount.replaceChildren(row);
+            row.className = 'box';
+            row.innerHTML = '<div class="content"></div>';
+            row.dispatchEvent(new Event('animationend', { bubbles: true }));
+            window.removedRows.push(new WeakRef(row));
+        };
+        replaceRow();
+        await Promise.resolve(); // Queue a scan just before hiding.
+        Object.defineProperty(document, 'hidden', { configurable: true, value: true });
+        document.dispatchEvent(new Event('visibilitychange'));
+        for (let i = 0; i < 100; i++) replaceRow();
+        window.removedRows.pop(); // The last row is still mounted.
+    })()`);
+    await send('HeapProfiler.collectGarbage');
+    result.hiddenRows = await ev(`window.removedRows.filter(ref => ref.deref()).length`);
+    check(result.hiddenRows === 0, 'Detached rows retained until the next frame: ' + result.hiddenRows);
+    result.restored = await ev(`(async () => {
+        window.restoreFrames();
+        delete window.restoreFrames;
+        delete window.removedRows;
+        delete document.hidden;
+        document.dispatchEvent(new Event('visibilitychange'));
+        await new Promise(requestAnimationFrame);
+        const mount = document.getElementById('mount');
+        const enhanced = mount.firstChild.hasAttribute('data-overlayscrollbars-viewport');
+        mount.replaceChildren();
+        return enhanced;
+    })()`);
+    check(result.restored, 'Missing scrollbar after restoring the window');
+    const paintPoint = await ev(`(() => {
+        const button = document.getElementById('paint-transition');
+        const stats = window.fixtureTransitionStats = { fullScans: 0, properties: [] };
+        const root = document.documentElement;
+        const querySelectorAll = root.querySelectorAll;
+        root.querySelectorAll = function (selector) {
+            if (selector === '*') stats.fullScans++;
+            return querySelectorAll.call(this, selector);
+        };
+        button.addEventListener('transitionend', event => stats.properties.push(event.propertyName));
+        const rect = button.getBoundingClientRect();
+        return { x: rect.x + rect.width / 2, y: rect.y + rect.height / 2 };
+    })()`);
+    await send('Input.dispatchMouseEvent', { type: 'mouseMoved', ...paintPoint });
+    await wait(300);
+    result.paintTransition = await ev(`(() => {
+        delete document.documentElement.querySelectorAll;
+        return window.fixtureTransitionStats;
+    })()`);
+    check(['background-color', 'box-shadow', 'color'].every(property => result.paintTransition.properties.includes(property)),
+        'Hover did not finish its paint transitions: ' + JSON.stringify(result.paintTransition));
+    check(result.paintTransition.fullScans === 0,
+        'A paint-only hover rescanned the page: ' + JSON.stringify(result.paintTransition));
+
+    await ev(`(() => {
+        const element = document.getElementById('plain');
+        element.addEventListener('transitionend', event => {
+            if (event.propertyName === 'width') window.fixtureWidthTransitionEnded = true;
+        });
+        element.classList.add('fixture-resize');
+    })()`);
+    await wait(300);
+    result.widthTransition = await ev(`(() => {
+        const element = document.getElementById('plain');
+        const rect = element.getBoundingClientRect();
+        const slot = [...document.querySelectorAll('.app-scrollbar-slot')].find(node =>
+            parseFloat(node.style.left) === rect.left + element.clientLeft
+            && parseFloat(node.style.top) === rect.top + element.clientTop);
+        return { ended: window.fixtureWidthTransitionEnded, width: rect.width, slotWidth: parseFloat(slot?.style.width) };
+    })()`);
+    check(result.widthTransition.ended && result.widthTransition.width === 280 && result.widthTransition.slotWidth === 280,
+        'Scrollbar did not follow the width transition: ' + JSON.stringify(result.widthTransition));
+
     result.handleSize = await ev(`(()=>{const v=[...document.querySelectorAll('.os-scrollbar-vertical .os-scrollbar-handle')].map(h=>parseFloat(getComputedStyle(h).width));const h=[...document.querySelectorAll('.os-scrollbar-horizontal .os-scrollbar-handle')].map(e=>parseFloat(getComputedStyle(e).height));return {vertical:v,horizontal:h}})()`);
     check(result.handleSize.vertical.length && result.handleSize.vertical.every(w => w <= 5) && result.handleSize.horizontal.every(h => h <= 5), 'Scrollbar handle too thick: ' + JSON.stringify(result.handleSize));
     result.native = await ev(`(()=>{const e=document.getElementById('plain');let events=0;e.addEventListener('scroll',()=>events++);e.scrollTop=100;e.scrollLeft=80;return new Promise(r=>setTimeout(()=>r({top:e.scrollTop,left:e.scrollLeft,events}),100))})()`);

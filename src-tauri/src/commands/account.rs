@@ -1,7 +1,6 @@
 use crate::error::{AppError, AppResult};
 use crate::models;
 use crate::modules;
-use std::path::PathBuf;
 use std::time::Duration;
 use tauri::AppHandle;
 use tauri::Emitter;
@@ -23,12 +22,6 @@ enum AntigravitySwitchFlow {
     LocalNoLaunch,
     DualNoRestart,
     Restart,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum AntigravityDesktopAuthMode {
-    LegacyStateDb,
-    SystemCredential,
 }
 
 pub(crate) fn normalize_antigravity_runtime_target(raw: Option<&str>) -> AntigravityRuntimeTarget {
@@ -73,122 +66,6 @@ fn resolve_antigravity_switch_flow(
     }
 }
 
-fn parse_version_parts(value: &str) -> Vec<u64> {
-    value
-        .trim()
-        .trim_start_matches(|ch| ch == 'v' || ch == 'V')
-        .split(|ch: char| !ch.is_ascii_digit())
-        .filter(|part| !part.is_empty())
-        .filter_map(|part| part.parse::<u64>().ok())
-        .collect()
-}
-
-fn compare_versions(left: &str, right: &str) -> Option<std::cmp::Ordering> {
-    let left_parts = parse_version_parts(left);
-    let right_parts = parse_version_parts(right);
-    if left_parts.is_empty() || right_parts.is_empty() {
-        return None;
-    }
-    let max_len = left_parts.len().max(right_parts.len());
-    for index in 0..max_len {
-        let left_value = left_parts.get(index).copied().unwrap_or(0);
-        let right_value = right_parts.get(index).copied().unwrap_or(0);
-        match left_value.cmp(&right_value) {
-            std::cmp::Ordering::Equal => {}
-            ordering => return Some(ordering),
-        }
-    }
-    Some(std::cmp::Ordering::Equal)
-}
-
-#[allow(dead_code)]
-fn resolve_antigravity_desktop_auth_mode_from_info(
-    info: crate::commands::system::AntigravityInstalledVersionInfo,
-) -> AntigravityDesktopAuthMode {
-    modules::logger::log_info(&format!(
-        "[Antigravity] 检测到桌面版版本: version={}, path={}, source={}",
-        info.version, info.app_path, info.source
-    ));
-    match compare_versions(&info.version, "2.0.0") {
-        Some(std::cmp::Ordering::Less) => AntigravityDesktopAuthMode::LegacyStateDb,
-        Some(_) => AntigravityDesktopAuthMode::SystemCredential,
-        None => {
-            modules::logger::log_warn(&format!(
-                "[Antigravity] 无法解析 Antigravity 安装版本: {}，默认采用系统凭据认证模式",
-                info.version
-            ));
-            AntigravityDesktopAuthMode::SystemCredential
-        }
-    }
-}
-
-#[allow(dead_code)]
-fn resolve_antigravity_desktop_auth_mode() -> Result<AntigravityDesktopAuthMode, String> {
-    if let Some(info) =
-        crate::commands::system::resolve_antigravity_installed_version_info_for_target(Some(
-            "antigravity",
-        ))
-    {
-        return Ok(resolve_antigravity_desktop_auth_mode_from_info(info));
-    }
-
-    if let Some(info) =
-        crate::commands::system::get_cached_antigravity_installed_version_info_for_target(Some(
-            "antigravity",
-        ))
-    {
-        return Ok(resolve_antigravity_desktop_auth_mode_from_info(info));
-    }
-
-    modules::logger::log_warn(
-        "[Antigravity] 无法确认 Antigravity 安装版本，将默认采用系统凭据认证模式",
-    );
-    Ok(AntigravityDesktopAuthMode::SystemCredential)
-}
-
-fn legacy_antigravity_user_data_dir() -> Result<PathBuf, String> {
-    #[cfg(target_os = "macos")]
-    {
-        let home = dirs::home_dir().ok_or("无法获取用户主目录")?;
-        return Ok(home.join("Library/Application Support/Antigravity"));
-    }
-
-    #[cfg(target_os = "windows")]
-    {
-        let appdata =
-            std::env::var("APPDATA").map_err(|_| "无法获取 APPDATA 环境变量".to_string())?;
-        return Ok(PathBuf::from(appdata).join("Antigravity"));
-    }
-
-    #[cfg(target_os = "linux")]
-    {
-        let home = dirs::home_dir().ok_or("无法获取用户主目录")?;
-        return Ok(home.join(".config/Antigravity"));
-    }
-
-    #[allow(unreachable_code)]
-    Err("无法确定 Antigravity 默认目录".to_string())
-}
-
-fn legacy_antigravity_state_db_path() -> Result<PathBuf, String> {
-    let path = legacy_antigravity_user_data_dir()?
-        .join("User")
-        .join("globalStorage")
-        .join("state.vscdb");
-    if !path.exists() {
-        if let Some(parent) = path.parent() {
-            let _ = std::fs::create_dir_all(parent);
-        }
-        if let Ok(conn) = rusqlite::Connection::open(&path) {
-            let _ = conn.execute(
-                "CREATE TABLE IF NOT EXISTS ItemTable (key TEXT UNIQUE ON CONFLICT REPLACE, value TEXT)",
-                [],
-            );
-        }
-    }
-    Ok(path)
-}
-
 #[tauri::command]
 pub async fn list_accounts() -> Result<Vec<models::Account>, String> {
     tauri::async_runtime::spawn_blocking(modules::list_accounts)
@@ -203,30 +80,20 @@ pub async fn sync_from_extension(app: tauri::AppHandle) -> Result<usize, String>
 }
 
 #[tauri::command]
-pub async fn add_account(refresh_token: String) -> Result<models::Account, String> {
-    let token_res = modules::oauth::refresh_access_token(&refresh_token).await?;
-    let user_info = modules::oauth::get_user_info(&token_res.access_token).await?;
-
-    let token = models::TokenData::new(
-        token_res.access_token,
-        token_res
-            .refresh_token
-            .filter(|value| !value.trim().is_empty())
-            .unwrap_or(refresh_token),
-        token_res.expires_in,
-        Some(user_info.email.clone()),
-        None,
-        None,
-    )
-    .with_oauth_metadata(token_res.oauth_client_key, token_res.id_token)
-    .with_granted_scopes(token_res.scope);
-
-    let account = tauri::async_runtime::spawn_blocking(move || {
-        modules::upsert_account(user_info.email.clone(), user_info.get_display_name(), token)
-    })
-    .await
-    .map_err(|error| error.to_string())??;
+pub async fn add_account(
+    app: AppHandle,
+    refresh_token: String,
+    refresh_quota: Option<bool>,
+) -> Result<models::Account, String> {
+    let (token, email) = modules::import::import_token(refresh_token, None, None).await?;
+    let account =
+        tauri::async_runtime::spawn_blocking(move || modules::upsert_account(email, None, token))
+            .await
+            .map_err(|error| error.to_string())??;
     modules::logger::log_info(&format!("添加账号成功: {}", account.email));
+    if refresh_quota == Some(true) {
+        super::import::refresh_imported_quotas(&app, std::slice::from_ref(&account));
+    }
 
     // 广播通知
     modules::websocket::broadcast_data_changed("account_added");
@@ -457,6 +324,20 @@ pub async fn set_current_account(
 }
 
 #[tauri::command]
+pub async fn set_antigravity_direct_quota(account_id: String, enabled: bool) -> Result<(), String> {
+    tokio::task::spawn_blocking(move || {
+        modules::account::update_account_fields(&account_id, |account| {
+            account.direct_quota = enabled;
+            Ok(())
+        })
+    })
+    .await
+    .map_err(|err| err.to_string())??;
+    modules::websocket::broadcast_data_changed("quota_method");
+    Ok(())
+}
+
+#[tauri::command]
 pub async fn fetch_account_quota(account_id: String) -> AppResult<models::Account> {
     let mut account = modules::load_account(&account_id).map_err(AppError::Account)?;
     let quota = modules::fetch_quota_with_fresh_token(&mut account, true).await?;
@@ -563,11 +444,13 @@ async fn refresh_current_quota_for_target(
             &account.id,
         )
     {
-        modules::logger::log_info(&format!(
-            "[Antigravity AutoRefresh] 当前账号 {} 已通过 Quota Capsule 实时同步，跳过后台刷新",
-            account.email
-        ));
-        return Ok(false);
+        // An unchanged live snapshot can still need a switch, e.g. when a
+        // candidate just became available. Skip only the network quota fetch.
+        return auto_refresh::recheck_live_quota(
+            modules::config::get_user_config().auto_switch_enabled,
+            || run_auto_switch_for_runtime_target(&app, runtime_target.as_deref()),
+        )
+        .await;
     }
     let mut account = account;
     let quota = modules::fetch_quota_with_fresh_token(&mut account, true)
@@ -687,6 +570,9 @@ fn emit_antigravity_missing_path(
 }
 
 fn after_switch_launch_error(runtime_target: AntigravityRuntimeTarget, error: String) -> String {
+    if error == modules::antigravity_shared_switch::RELOAD_UNCONFIRMED {
+        return modules::antigravity_shared_switch::reload_notice();
+    }
     if error.starts_with("APP_PATH_NOT_FOUND:") {
         return error.replacen("APP_PATH_NOT_FOUND:", "APP_PATH_MISSING_AFTER_SWITCH:", 1);
     }
@@ -713,6 +599,10 @@ fn is_antigravity_desktop_restart_required(error: &str) -> bool {
 
 #[tauri::command]
 pub async fn antigravity_launch_current(runtime_target: Option<String>) -> Result<(), String> {
+    match normalize_antigravity_runtime_target(runtime_target.as_deref()) {
+        AntigravityRuntimeTarget::Legacy => super::system::antigravity_client_version::desktop().await?,
+        AntigravityRuntimeTarget::Ide => super::system::antigravity_client_version::ide().await?,
+    }
     let account = tokio::task::spawn_blocking(modules::account::get_current_account)
         .await
         .map_err(|error| error.to_string())??;
@@ -751,6 +641,38 @@ pub async fn sync_antigravity_standalone_acp(account_id: String) -> Result<(), S
         let _ = account_id;
         Err("ANTIGRAVITY_ACP_UNSUPPORTED".into())
     }
+}
+
+#[tauri::command]
+pub async fn sync_agy_powertools_accounts(
+    app: AppHandle,
+) -> Result<modules::agy_powertools_sync::PowertoolsSyncReport, String> {
+    let report = tokio::task::spawn_blocking(modules::agy_powertools_sync::sync_accounts)
+        .await
+        .map_err(|error| error.to_string())??;
+    if report.changed_cockpit() {
+        let _ = app.emit(
+            "accounts:changed",
+            serde_json::json!({
+                "platformId": "antigravity",
+                "reason": "agy_powertools_sync",
+            }),
+        );
+        modules::websocket::broadcast_data_changed("agy_powertools_sync");
+        let _ = modules::tray::update_tray_menu(&app);
+    }
+    Ok(report)
+}
+
+#[tauri::command]
+pub async fn sync_antigravity_t3code_account(
+    app: AppHandle,
+    account_id: String,
+) -> Result<models::t3code::T3CodeProviderSwitchView, String> {
+    let view =
+        modules::t3code_provider_bindings::sync_antigravity_account_for_switch(&account_id).await?;
+    let _ = crate::modules::tray::update_tray_menu(&app);
+    Ok(view)
 }
 
 /// 切换账号（完整流程：Token刷新 + 关闭程序 + 注入 + 重启）
@@ -812,13 +734,13 @@ async fn switch_account_inner(
     inline_path_recovery: bool,
     sync_ssh: bool,
 ) -> Result<AntigravitySwitchReport, String> {
-    #[cfg(target_os = "windows")]
+    #[cfg(any(target_os = "windows", target_os = "macos"))]
     let pending_sync = if sync_ssh {
         modules::antigravity_ssh::prepare_for_switch(&app).await
     } else {
         Ok(None)
     };
-    #[cfg(not(target_os = "windows"))]
+    #[cfg(not(any(target_os = "windows", target_os = "macos")))]
     let _ = sync_ssh;
 
     let user_config = modules::config::get_user_config();
@@ -866,7 +788,7 @@ async fn switch_account_inner(
             let result = modules::account::perform_ide_switch(&account_id, restart, false).await;
             result.map(|result| {
                 if restart && result.launch_error.is_none() {
-                    modules::logger::log_info(&format!("账号切换完成: {}", result.account.email));
+                    modules::logger::log_info("[Antigravity] IDE 账号切换完成");
                 }
                 modules::websocket::broadcast_account_switched(
                     &result.account.id,
@@ -910,13 +832,13 @@ async fn switch_account_inner(
         after_switch_launch_error(runtime_target, error)
     });
 
-    #[cfg(target_os = "windows")]
+    #[cfg(any(target_os = "windows", target_os = "macos"))]
     let ssh = match pending_sync {
         Ok(Some(sync)) => sync.run(&account, permit).await,
         Ok(None) => Ok(Vec::new()),
         Err(error) => Err(error),
     };
-    #[cfg(not(target_os = "windows"))]
+    #[cfg(not(any(target_os = "windows", target_os = "macos")))]
     let ssh: Result<Vec<_>, String> = {
         drop(permit);
         Ok(Vec::new())
@@ -1003,9 +925,23 @@ pub async fn sync_current_from_client(_app: tauri::AppHandle) -> Result<Option<S
     Ok(None)
 }
 
+#[tauri::command]
+pub async fn reconcile_antigravity_active_account(
+    app: tauri::AppHandle,
+) -> Result<Option<String>, String> {
+    crate::modules::auto_local_import::reconcile_antigravity_now(&app).await
+}
+
 // ─── 账号分组持久化 ────────────────────────────────────────────
 
 use modules::account_groups_store::{self, GroupSnapshot};
+
+#[tauri::command]
+pub async fn load_account_group_revision(platform: String) -> Result<u64, String> {
+    tauri::async_runtime::spawn_blocking(move || account_groups_store::store(&platform)?.revision())
+        .await
+        .map_err(|error| error.to_string())?
+}
 
 #[tauri::command]
 pub async fn load_account_group_snapshot(platform: String) -> Result<GroupSnapshot, String> {

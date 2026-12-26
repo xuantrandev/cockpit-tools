@@ -330,6 +330,8 @@ pub struct UserConfig {
     /// 是否启用自动切号
     #[serde(default = "default_auto_switch_enabled")]
     pub auto_switch_enabled: bool,
+    #[serde(default)]
+    pub auto_switch_weekly_reset_first: bool,
     /// 自动切号阈值（百分比），任意模型配额低于此值触发
     #[serde(default = "default_auto_switch_threshold")]
     pub auto_switch_threshold: i32,
@@ -348,6 +350,8 @@ pub struct UserConfig {
     /// 是否启用 Codex 自动切号
     #[serde(default = "default_codex_auto_switch_enabled")]
     pub codex_auto_switch_enabled: bool,
+    #[serde(default)]
+    pub codex_auto_switch_while_running: bool,
     /// Codex 短周期自动切号阈值；缺少时长时用于 primary_window（百分比）
     #[serde(default = "default_codex_auto_switch_primary_threshold")]
     pub codex_auto_switch_primary_threshold: i32,
@@ -935,12 +939,14 @@ impl Default for UserConfig {
             antigravity_desktop_layout: AntigravityDesktopLayout::default(),
             antigravity_desktop_permission: AntigravityDesktopPermission::default(),
             auto_switch_enabled: default_auto_switch_enabled(),
+            auto_switch_weekly_reset_first: false,
             auto_switch_threshold: default_auto_switch_threshold(),
             auto_switch_scope_mode: default_auto_switch_scope_mode(),
             auto_switch_selected_group_ids: default_auto_switch_selected_group_ids(),
             auto_switch_account_scope_mode: default_auto_switch_account_scope_mode(),
             auto_switch_selected_account_ids: default_auto_switch_selected_account_ids(),
             codex_auto_switch_enabled: default_codex_auto_switch_enabled(),
+            codex_auto_switch_while_running: false,
             codex_auto_switch_primary_threshold: default_codex_auto_switch_primary_threshold(),
             codex_auto_switch_secondary_threshold: default_codex_auto_switch_secondary_threshold(),
             codex_auto_switch_account_scope_mode: default_codex_auto_switch_account_scope_mode(),
@@ -1860,4 +1866,18 @@ pub fn init_server_status(actual_port: u16) -> Result<(), String> {
     save_server_status(&status)?;
 
     Ok(())
+}
+
+/// 清理服务状态（WebSocket 服务禁用或停止时调用）
+pub fn clear_server_status() -> Result<(), String> {
+    if let Ok(mut state) = get_runtime_state().write() {
+        state.actual_port = None;
+    }
+
+    let status_path = get_server_status_path()?;
+    match fs::remove_file(&status_path) {
+        Ok(()) => Ok(()),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
+        Err(e) => Err(format!("清理服务状态文件失败: {}", e)),
+    }
 }

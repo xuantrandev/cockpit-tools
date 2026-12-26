@@ -1,3 +1,4 @@
+import { guideAdded, guideUsed } from '../components/account-guide/model';
 import { readMissingLaunchPathApp } from '../utils/appLaunchPath';
 import { containsWithScrollbar } from '../utils/scrollbarContainment';
 import { useDurableUiBooleanSetting } from './useDurableUiSetting';
@@ -35,6 +36,8 @@ import {
 } from '../utils/privacy';
 import { useModalErrorState } from '../components/ModalErrorMessage';
 import { useExportJsonModal } from './useExportJsonModal';
+import type { AccountExportStatus } from './useExportJsonModal';
+import type { AccountExportLoader } from '../services/accountExport';
 import { parseFileCorruptedError } from '../components/FileCorruptedModal';
 import {
   emitAccountsChanged,
@@ -125,11 +128,11 @@ export interface OAuthStartResponse {
 
 /** 各平台需要提供的数据服务函数 */
 export interface ProviderDataService {
-  importFromJson: (content: string) => Promise<unknown[]>;
+  importFromJson: (content: string, onProgress?: (current: number, total: number) => void) => Promise<unknown[]>;
   importFromFile?: (path: string) => Promise<unknown[]>;
   importFromLocal?: () => Promise<unknown[]>;
   addWithToken?: (token: string) => Promise<unknown>;
-  exportAccounts: (ids: string[]) => Promise<string>;
+  exportAccounts: AccountExportLoader;
   injectToVSCode?: (accountId: string) => Promise<unknown>;
   openWebview?: (accountId: string) => Promise<unknown>;
 }
@@ -148,7 +151,7 @@ export interface ProviderStoreActions<TAccount> {
   deleteAccounts: (ids: string[]) => Promise<void>;
   refreshToken: (id: string) => Promise<void>;
   refreshAllTokens: () => Promise<void>;
-  updateAccountTags: (id: string, tags: string[]) => Promise<unknown>;
+  updateAccountTags: (id: string, tags: string[], options?: { deferRefresh?: boolean }) => Promise<unknown>;
 }
 
 /** 配置对象：各平台页面的差异化配置 */
@@ -176,6 +179,7 @@ export interface ProviderPageConfig<TAccount extends ProviderAccountBase> {
   dataService: ProviderDataService;
   /** 获取展示用 email/displayName */
   getDisplayEmail: (account: TAccount) => string;
+  isAuthExpiredError?: (error: unknown) => boolean;
   isAccountAuthExpired?: (accountId: string) => boolean;
   /** 切号注入成功后的扩展回调（可选） */
   onInjectSuccess?: (params: {
@@ -486,6 +490,8 @@ const collectImportedAccountIds = (imported: unknown): string[] => {
 // ---------------------------------------------------------------------------
 
 export interface UseProviderAccountsPageReturn {
+  guideReady: boolean;
+  guidePlatform: ReturnType<typeof normalizeProviderPagePlatformId>;
   // i18n
   t: ReturnType<typeof useTranslation>['t'];
   locale: string;
@@ -580,6 +586,7 @@ export interface UseProviderAccountsPageReturn {
   showExportModal: boolean;
   closeExportModal: () => void;
   exportJsonContent: string;
+  exportBatch?: AccountExportStatus;
   exportJsonHidden: boolean;
   toggleExportJsonHidden: () => void;
   exportJsonCopied: boolean;
@@ -689,6 +696,7 @@ export function useProviderAccountsPage<TAccount extends ProviderAccountBase>(
     oauthAutoPrepare: oauthAutoPrepareConfig,
     dataService,
     isAccountAuthExpired,
+    isAuthExpiredError,
     searchPersistenceField,
     defaultSortBy: defaultSortByConfig,
     onExternalImportCompleted,
@@ -959,9 +967,22 @@ export function useProviderAccountsPage<TAccount extends ProviderAccountBase>(
       const affectedAccounts = accounts.filter((acc) =>
         (acc.tags || []).some((t) => normalizeTag(t) === target),
       );
+      const failures: string[] = [];
       for (const acc of affectedAccounts) {
         const newTags = (acc.tags || []).filter((t) => normalizeTag(t) !== target);
-        await updateAccountTags(acc.id, newTags);
+        try {
+          await updateAccountTags(acc.id, newTags, { deferRefresh: true });
+        } catch (error) {
+          failures.push(`${maskAccountText(config.getDisplayEmail(acc))}: ${String(error).replace(/^Error:\s*/, '')}`);
+        }
+      }
+      if (affectedAccounts.length) await fetchAccounts();
+      if (failures.length) {
+        setTagDeleteConfirm({ tag: target, count: failures.length });
+        setTagDeleteConfirmError(t('messages.importPartialFailed', {
+          failCount: failures.length, failList: failures.join('\n'),
+        }));
+        return;
       }
       setTagFilter((prev) => prev.filter((t) => normalizeTag(t) !== target));
       setTagDeleteConfirm(null);
@@ -975,7 +996,8 @@ export function useProviderAccountsPage<TAccount extends ProviderAccountBase>(
     } finally {
       setDeletingTag(false);
     }
-  }, [tagDeleteConfirm, deletingTag, accounts, normalizeTag, updateAccountTags, setTagDeleteConfirm, t]);
+  }, [tagDeleteConfirm, deletingTag, accounts, normalizeTag, updateAccountTags, fetchAccounts, maskAccountText,
+    config.getDisplayEmail, setTagDeleteConfirm, setTagDeleteConfirmError, t]);
 
   const openTagModal = useCallback((accountId: string) => {
     setShowTagModal(accountId);
@@ -1010,8 +1032,11 @@ export function useProviderAccountsPage<TAccount extends ProviderAccountBase>(
   }, [showTagFilter]);
 
   // ─── Fetch on mount ───────────────────────────────────────────────────
+  const [guideLoaded, setGuideLoaded] = useState(false);
   useEffect(() => {
-    fetchAccounts();
+    let mounted = true;
+    void fetchAccounts().then(() => { if (mounted) setGuideLoaded(true); });
+    return () => { mounted = false; };
   }, [fetchAccounts]);
 
   // ─── CRUD ─────────────────────────────────────────────────────────────
@@ -1079,9 +1104,9 @@ export function useProviderAccountsPage<TAccount extends ProviderAccountBase>(
         console.error(e);
         if (requestId === refreshRequestId.current) {
           setMessage({
-            text: t('common.shared.refreshFailed', {
-              error: String(e).replace(/^Error:\s*/, '').trim(),
-            }),
+            text: isAuthExpiredError?.(e)
+              ? t('common.shared.quota.authExpired')
+              : t('common.shared.refreshFailed', { error: String(e).replace(/^Error:\s*/, '').trim() }),
             tone: 'error',
           });
         }
@@ -1089,7 +1114,7 @@ export function useProviderAccountsPage<TAccount extends ProviderAccountBase>(
         if (requestId === refreshRequestId.current) setRefreshing(null);
       }
     },
-    [isAccountAuthExpired, refreshToken, t],
+    [isAccountAuthExpired, isAuthExpiredError, refreshToken, t],
   );
 
   const handleRefreshAll = useCallback(async () => {
@@ -1165,6 +1190,7 @@ export function useProviderAccountsPage<TAccount extends ProviderAccountBase>(
           setCurrentAccountId(accountId);
           touchLastUsed?.(accountId);
         }
+        if (resolvedCurrentAccountId === accountId) guideUsed(platformId, accountId);
         if (platformId) {
           await emitCurrentAccountChanged({
             platformId,
@@ -1205,6 +1231,7 @@ export function useProviderAccountsPage<TAccount extends ProviderAccountBase>(
             setCurrentAccountId(accountId);
             touchLastUsed?.(accountId);
           }
+          if (resolvedCurrentAccountId === accountId) guideUsed(platformId, accountId);
           if (platformId) {
             await emitCurrentAccountChanged({
               platformId,
@@ -1461,6 +1488,17 @@ export function useProviderAccountsPage<TAccount extends ProviderAccountBase>(
     });
   }, []);
 
+  const syncSavedAccounts = useCallback((reason: 'import' | 'oauth', fromLocal = false) => {
+    const refresh = () => {
+      if (platformId) void emitAccountsChanged({ platformId, reason });
+      void fetchAccounts().catch((error) => console.warn('[Accounts] List refresh failed after save', error));
+    };
+    // Some local clients write the index just after returning the imported
+    // account. Keep that short settling period for a single background read.
+    if (fromLocal) setTimeout(refresh, 180);
+    else refresh();
+  }, [fetchAccounts, platformId]);
+
   const runExternalProviderImport = useCallback(
     (request: ExternalProviderImportPayload) => {
       if (!platformId) return;
@@ -1632,7 +1670,9 @@ export function useProviderAccountsPage<TAccount extends ProviderAccountBase>(
               ),
             });
             await activateImportedAccount(activatedAccountId);
-            await refreshToken(activatedAccountId).catch(() => undefined);
+            void refreshToken(activatedAccountId).catch((error) => {
+              console.warn('[Accounts] Refresh failed after external activation', error);
+            });
             if (platformId) {
               await emitCurrentAccountChanged({
                 platformId,
@@ -1653,13 +1693,7 @@ export function useProviderAccountsPage<TAccount extends ProviderAccountBase>(
               '正在刷新账号列表...',
             ),
           });
-          await fetchAccounts();
-          if (success > 0 && platformId) {
-            await emitAccountsChanged({
-              platformId,
-              reason: 'import',
-            });
-          }
+          if (success > 0) syncSavedAccounts('import');
           if (importedAccountIds.length > 0 && onExternalImportCompleted) {
             await onExternalImportCompleted([...new Set(importedAccountIds)]);
           }
@@ -1691,7 +1725,7 @@ export function useProviderAccountsPage<TAccount extends ProviderAccountBase>(
     },
     [
       dataService,
-      fetchAccounts,
+      syncSavedAccounts,
       onExternalImportCompleted,
       platformId,
       refreshToken,
@@ -1731,22 +1765,16 @@ export function useProviderAccountsPage<TAccount extends ProviderAccountBase>(
   }, [consumeExternalProviderImport, platformId]);
 
   // ─── Import ───────────────────────────────────────────────────────────
-  const runJsonImport = useCallback(
-    async (importAccounts: () => Promise<unknown[]>) => {
+  const runImport = useCallback(
+    async (importAccounts: () => Promise<unknown[]>, fromLocal = false) => {
       setImporting(true);
       setAddStatus('loading');
       setAddMessage(t('common.shared.import.importing', '正在导入...'));
 
       try {
         const imported = await importAccounts();
-        await fetchAccounts();
-        if (platformId) {
-          await emitAccountsChanged({
-            platformId,
-            reason: 'import',
-          });
-        }
-
+        syncSavedAccounts('import', fromLocal);
+        guideAdded(platformId, imported);
         setAddStatus('success');
         setAddMessage(
           t('common.shared.token.importSuccessMsg', {
@@ -1771,12 +1799,30 @@ export function useProviderAccountsPage<TAccount extends ProviderAccountBase>(
 
       setImporting(false);
     },
-    [fetchAccounts, platformId, resetAddModalState, t],
+    [syncSavedAccounts, resetAddModalState, t],
   );
 
+  const importJson = useCallback(async (content: string) => {
+    if (!platformId || !['workbuddy', 'codebuddy', 'codebuddy_cn', 'minimaxcode'].includes(platformId)) {
+      return dataService.importFromJson(content);
+    }
+    let saved = 0;
+    const report = (completed: number, total: number) => {
+      saved = completed;
+      setAddMessage(t('common.shared.externalImport.statusImporting', { current: completed + 1, total }));
+    };
+    try {
+      return await dataService.importFromJson(content, report);
+    } catch (error) {
+      // Successful rows preceding a failed row were already committed.
+      if (saved > 0) syncSavedAccounts('import');
+      throw error;
+    }
+  }, [dataService.importFromJson, platformId, syncSavedAccounts, t]);
+
   const handleImportJsonFile = useCallback(
-    (file: File) => runJsonImport(async () => dataService.importFromJson(await file.text())),
-    [dataService.importFromJson, runJsonImport],
+    (file: File) => runImport(async () => importJson(await file.text())),
+    [importJson, runImport],
   );
 
   const handlePickImportFile = useCallback(async () => {
@@ -1791,7 +1837,7 @@ export function useProviderAccountsPage<TAccount extends ProviderAccountBase>(
         filters: [{ name: 'JSON', extensions: ['json'] }],
       });
       if (typeof path === 'string') {
-        await runJsonImport(() => importFromFile(path));
+        await runImport(() => importFromFile(path));
       }
     } catch (error) {
       setAddStatus('error');
@@ -1802,51 +1848,12 @@ export function useProviderAccountsPage<TAccount extends ProviderAccountBase>(
         }),
       );
     }
-  }, [dataService.importFromFile, runJsonImport, t]);
+  }, [dataService.importFromFile, runImport, t]);
 
   const handleImportFromLocal = useMemo(() => {
-    if (!dataService.importFromLocal) return null;
-    const importFn = dataService.importFromLocal;
-    return async () => {
-      setImporting(true);
-      setAddStatus('loading');
-      setAddMessage(t('common.shared.import.importing', '正在导入...'));
-      try {
-        const imported = await importFn();
-        await fetchAccounts();
-        // 部分平台本机导入后本地索引存在极短暂写入延迟，补一次短延时刷新保障列表及时更新。
-        await new Promise((resolve) => setTimeout(resolve, 180));
-        await fetchAccounts();
-        if (platformId) {
-          await emitAccountsChanged({
-            platformId,
-            reason: 'import',
-          });
-        }
-        setAddStatus('success');
-        setAddMessage(
-          t('common.shared.token.importSuccessMsg', {
-            count: imported.length,
-            defaultValue: '成功导入 {{count}} 个账号',
-          }),
-        );
-        setTimeout(() => {
-          setShowAddModal(false);
-          resetAddModalState();
-        }, 1200);
-      } catch (e) {
-        setAddStatus('error');
-        const errorMsg = String(e).replace(/^Error:\s*/, '');
-        setAddMessage(
-          t('common.shared.import.failedMsg', {
-            error: errorMsg,
-            defaultValue: '导入失败: {{error}}',
-          }),
-        );
-      }
-      setImporting(false);
-    };
-  }, [dataService.importFromLocal, fetchAccounts, platformId, resetAddModalState, t]);
+    const importLocal = dataService.importFromLocal;
+    return importLocal ? () => runImport(importLocal, true) : null;
+  }, [dataService.importFromLocal, runImport]);
 
   const handleTokenImport = useCallback(async () => {
     const trimmed = tokenInput.trim();
@@ -1861,30 +1868,22 @@ export function useProviderAccountsPage<TAccount extends ProviderAccountBase>(
     setAddMessage(t('common.shared.token.importing', '正在导入...'));
 
     try {
-      let importedCount = 0;
+      let imported: unknown[];
       // 「粘贴 JSON」页签只走 JSON 导入；Token/API Key 页签仍兼容 JSON 与纯 token
       const preferJsonOnly = addTab === 'paste';
       if (preferJsonOnly || trimmed.startsWith('{') || trimmed.startsWith('[')) {
-        const imported = await dataService.importFromJson(trimmed);
-        importedCount = imported.length;
+        imported = await importJson(trimmed);
       } else if (dataService.addWithToken) {
-        await dataService.addWithToken(trimmed);
-        importedCount = 1;
+        imported = [await dataService.addWithToken(trimmed)];
       } else {
-        const imported = await dataService.importFromJson(trimmed);
-        importedCount = imported.length;
+        imported = await importJson(trimmed);
       }
-      await fetchAccounts();
-      if (platformId) {
-        await emitAccountsChanged({
-          platformId,
-          reason: 'import',
-        });
-      }
+      syncSavedAccounts('import');
+      guideAdded(platformId, imported);
       setAddStatus('success');
       setAddMessage(
         t('common.shared.token.importSuccessMsg', {
-          count: importedCount,
+          count: imported.length,
           defaultValue: '成功导入 {{count}} 个账号',
         }),
       );
@@ -1903,7 +1902,7 @@ export function useProviderAccountsPage<TAccount extends ProviderAccountBase>(
       );
     }
     setImporting(false);
-  }, [addTab, dataService, fetchAccounts, platformId, resetAddModalState, t, tokenInput]);
+  }, [addTab, dataService, importJson, syncSavedAccounts, resetAddModalState, t, tokenInput]);
 
   useEffect(() => {
     if (
@@ -1978,20 +1977,14 @@ export function useProviderAccountsPage<TAccount extends ProviderAccountBase>(
     [oauthLogPrefix, t],
   );
 
-  const completeOauthSuccess = useCallback(async (attemptSeq: number) => {
+  const completeOauthSuccess = useCallback(async (attemptSeq: number, account: unknown) => {
     oauthLog('授权完成并保存成功', {
       loginId: oauthLoginIdRef.current,
     });
-    // The backend has saved the account. Keep the attempt busy while refreshing the list.
     oauthLoginIdRef.current = null;
-    await fetchAccounts();
-    if (platformId) {
-      await emitAccountsChanged({
-        platformId,
-        reason: 'oauth',
-      });
-    }
+    syncSavedAccounts('oauth');
     if (attemptSeq !== oauthAttemptSeqRef.current) return;
+    guideAdded(platformId, account);
     setAddStatus('success');
     setAddMessage(
       config.resolveOauthSuccessMessage?.() ?? t('common.shared.oauth.success', '授权成功'),
@@ -2015,7 +2008,7 @@ export function useProviderAccountsPage<TAccount extends ProviderAccountBase>(
       setShowAddModal(false);
       resetAddModalState();
     }, 1200);
-  }, [fetchAccounts, config, oauthLog, platformId, resetAddModalState, t]);
+  }, [config, oauthLog, syncSavedAccounts, resetAddModalState, t]);
 
   const handleOauthCompleteError = useCallback(
     (e: unknown) => {
@@ -2095,7 +2088,7 @@ export function useProviderAccountsPage<TAccount extends ProviderAccountBase>(
         setOauthPolling(true);
         oauthCompletingRef.current = true;
         oauthActiveRef.current = false;
-        await service.completeLogin(resp.loginId);
+        const account = await service.completeLogin(resp.loginId);
 
         if (attemptSeq !== oauthAttemptSeqRef.current) {
           oauthLog('忽略过期 OAuth complete 成功回调', {
@@ -2106,7 +2099,7 @@ export function useProviderAccountsPage<TAccount extends ProviderAccountBase>(
         }
 
         setOauthPolling(false);
-        await completeOauthSuccess(attemptSeq);
+        await completeOauthSuccess(attemptSeq, account);
       } catch (e) {
         if (attemptSeq !== oauthAttemptSeqRef.current) {
           oauthLog('忽略过期 OAuth 异常回调', { attemptSeq });
@@ -2322,13 +2315,13 @@ export function useProviderAccountsPage<TAccount extends ProviderAccountBase>(
 
     service
       .completeLogin(loginId)
-      .then(async () => {
+      .then(async (account) => {
         if (attemptSeq !== oauthAttemptSeqRef.current) {
           oauthLog('忽略过期 OAuth 重试成功回调', { loginId, attemptSeq });
           return;
         }
         setOauthPolling(false);
-        await completeOauthSuccess(attemptSeq);
+        await completeOauthSuccess(attemptSeq, account);
       })
       .catch((e) => {
         if (attemptSeq !== oauthAttemptSeqRef.current) {
@@ -2471,6 +2464,8 @@ export function useProviderAccountsPage<TAccount extends ProviderAccountBase>(
 
   // ─── Return ───────────────────────────────────────────────────────────
   return {
+    guideReady: guideLoaded && !store.loading && !storeError,
+    guidePlatform: platformId,
     t,
     locale,
     privacyModeEnabled,
@@ -2539,6 +2534,7 @@ export function useProviderAccountsPage<TAccount extends ProviderAccountBase>(
     showExportModal: exportModal.showModal,
     closeExportModal: exportModal.closeModal,
     exportJsonContent: exportModal.jsonContent,
+    exportBatch: exportModal.batch,
     exportJsonHidden: exportModal.hidden,
     toggleExportJsonHidden: exportModal.toggleHidden,
     exportJsonCopied: exportModal.copied,

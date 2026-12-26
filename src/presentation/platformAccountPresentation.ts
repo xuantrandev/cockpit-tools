@@ -1,3 +1,4 @@
+import { getCodexAccountAlias } from "../utils/codexAccountAlias";
 import { getCodexServiceAccountDisplay, getCodexServiceSourceId } from "../utils/chatgptPlanOverview";
 import { resolveCodexAccountDisplayName } from "../utils/codexAccountDisplayName";
 import {
@@ -8,7 +9,7 @@ import {
   resolveSummaryWindowPeriod,
 } from "../utils/antigravityModels";
 import { resolveEffectiveAntigravityQuota } from "../utils/antigravityQuotaReset";
-import type { Account } from "../types/account";
+import type { Account, QuotaData } from "../types/account";
 import type {
   CodebuddyAccount,
   CodebuddyOfficialQuotaResource,
@@ -29,7 +30,6 @@ import type {
 import type { MinimaxCodeAccount } from "../types/minimaxCode";
 import {
   getMinimaxCodeAccountDisplayEmail,
-  getMinimaxCodePlanBadge,
 } from "../types/minimaxCode";
 import { getMiniMaxCodeQuotaGroups } from "../utils/minimaxCode/parser";
 import type { ZedAccount } from "../types/zed";
@@ -37,7 +37,6 @@ import type { ZcodeAccount } from "../types/zcode";
 import type { T3CodeAccount } from "../types/t3code";
 import {
   formatResetTimeDisplay,
-  getAntigravityTierBadge,
   getQuotaClass as getAntigravityQuotaClass,
   getSubscriptionTier,
   matchModelName,
@@ -46,7 +45,6 @@ import {
   CB_PACKAGE_CODE,
   getCodebuddyAccountDisplayEmail,
   getCodebuddyOfficialQuotaModel,
-  getCodebuddyPlanBadge,
   getCodebuddyUsage,
 } from "../types/codebuddy";
 import {
@@ -57,22 +55,20 @@ import {
   getCodexQuotaWindowLabel,
   getCodexEffectiveQuotaPercentages,
   getCodexMonthlyCreditUsage,
-  getCodexPlanBadgePresentation,
   getCodexQuotaClass,
   getCodexQuotaWindows,
   isCodexApiKeyAccount,
   isCodexChatgptPlanAccount,
   isCodexChatCompletionsApiKeyAccount,
   isCodexNewApiAccount,
-  isCodexPendingOAuthAccount,
 } from "../types/codex";
-import { withCodexPlanBadgeStyle } from "../utils/codexPreferences";
+import { getPlatformPlanBadge, planFields } from "./platformPlanBadge";
+import { getKiroPlanPresentation, getWindsurfPlanPresentation } from "./editorPlanBadge";
 import { placeCodexMonthlyCreditsLast } from "../utils/codexQuotaItemOrder";
 import {
   formatClaudeResetTime,
   getClaudeAccountDisplayEmail,
-  getClaudePlanBadge,
-  getClaudePlanBadgeClass,
+  isClaudeSessionInvalid,
 } from "../types/claude";
 import {
   resolveClaudeDisplayPercentage,
@@ -80,9 +76,6 @@ import {
 } from "../utils/claudeQuotaDisplayPreference";
 import {
   formatGitHubCopilotResetTime,
-  getGitHubCopilotPlanBadge,
-  getGitHubCopilotPlanBadgeClass,
-  getGitHubCopilotPlanBadgeLabel,
   getGitHubCopilotQuotaClass,
   getGitHubCopilotUsage,
 } from "../types/githubCopilot";
@@ -91,26 +84,20 @@ import {
   getWindsurfAccountDisplayEmail,
   getWindsurfOfficialUsageMode,
   getWindsurfMeteredUsage,
-  getWindsurfPlanBadgeClass,
   getWindsurfCreditsSummary,
-  getWindsurfPlanDisplayName,
   getWindsurfQuotaUsageSummary,
-  getWindsurfResolvedPlanLabel,
   getWindsurfQuotaClass,
 } from "../types/windsurf";
 import {
   formatCursorUsageDollars,
   getCursorAccountDisplayEmail,
   getCursorOnDemandSummary,
-  getCursorPlanDisplayName,
-  getCursorPlanBadgeClass,
   getCursorUsage,
   isCursorAccountBanned,
 } from "../types/cursor";
 import {
   formatGrokQuotaUsedTotal,
   getGrokAccountDisplayEmail,
-  getGrokPlanBadge,
   getGrokQuotaClass,
   getGrokQuotaSummaryItems,
 } from "../types/grok";
@@ -122,45 +109,37 @@ import {
   getKiroAccountStatus,
   getKiroAccountStatusReason,
   getKiroCreditsSummary,
-  getKiroPlanBadgeClass,
-  getKiroPlanDisplayName,
   getKiroQuotaClass,
 } from "../types/kiro";
 import {
   getQoderAccountDisplayEmail,
-  getQoderPlanBadge,
   getQoderSubscriptionInfo,
   shouldShowQoderSubscriptionReset,
 } from "../types/qoder";
 import {
   getTraeAccountDisplayName,
-  getTraePlanBadge,
-  getTraePlanBadgeClass,
   getTraeUsage,
 } from "../types/trae";
 import {
   WORKBUDDY_PACKAGE_CODE,
   getWorkbuddyAccountDisplayEmail,
   getWorkbuddyOfficialQuotaModel,
-  getWorkbuddyPlanBadge,
   getWorkbuddyUsage,
 } from "../types/workbuddy";
 import {
   getZedAccountDisplayEmail,
   getZedEditPredictionsMetrics,
   getZedEditPredictionsLabel,
-  getZedPlanBadge,
   getZedUsage,
 } from "../types/zed";
 import {
   getZcodeAccountDisplayEmail,
-  getZcodePlanBadge,
   getZcodeQuotaGroups,
+  getZcodeRemainingOnly,
   getZcodeUsage,
 } from "../types/zcode";
 import {
   getT3codeAccountDisplayEmail,
-  getT3codePlanBadge,
   getT3codeQuotaGroups,
   getT3codeUsage,
   hasT3codeResolvedIdentity,
@@ -168,7 +147,8 @@ import {
 import type { DisplayGroup } from "../services/groupService";
 import type { OfficialQuotaModel } from "../types/codebuddy-suite";
 import { getQuotaCategoryGroups } from "../utils/codebuddy-suite";
-import { getWorkbuddyAiCredits, getWorkbuddyAiPlan, getWorkbuddyCredits, workbuddyCreditPercent } from "../utils/workbuddyCredits";
+import { workbuddyNeedsReauthorization } from "../utils/workbuddyAuth";
+import { getWorkbuddyAiCredits, getWorkbuddyCredits, workbuddyCreditPercent } from "../utils/workbuddyCredits";
 
 type Translate = {
   (key: string): string;
@@ -325,24 +305,6 @@ function formatMicrosUsd(value: number | null | undefined): string {
     return "$0.00";
   }
   return formatUsdCurrency(value / 1_000_000);
-}
-
-function resolveSimplePlanClass(planLabel: string | null | undefined): string {
-  const normalized = (planLabel || "").trim().toLowerCase();
-  if (!normalized) return "unknown";
-  if (normalized.includes("enterprise") || normalized.includes("team"))
-    return "enterprise";
-  if (normalized.includes("trial")) return "trial";
-  if (
-    normalized.includes("pro") ||
-    normalized.includes("plus") ||
-    normalized.includes("ultra") ||
-    normalized.includes("ultimate")
-  ) {
-    return "pro";
-  }
-  if (normalized.includes("free")) return "free";
-  return "unknown";
 }
 
 function getRemainingQuotaClass(remainPercent: number | null): string {
@@ -526,50 +488,50 @@ export function getAntigravityGroupResetTimestamp(
   }
   return earliest;
 }
-export function isAccountNeedsReauth(
-  account: Account,
-  verificationStatusMap?: Record<string, string>,
-): boolean {
-  const reason = account.disabled_reason || (verificationStatusMap ? verificationStatusMap[account.id] : undefined);
-  if (reason === 'verification_required' || reason?.startsWith('invalid_grant')) {
-    return true;
-  }
-  const qErr = account.quota_error;
-  if (qErr?.reason === 'VALIDATION_REQUIRED') {
-    return true;
-  }
-  if (Boolean(qErr?.validation_url)) {
-    return true;
-  }
-  if (
-    qErr?.message &&
-    (qErr.message.includes('Verify your account') ||
-      qErr.message.includes('VALIDATION_REQUIRED') ||
-      qErr.message.includes('invalid_grant'))
-  ) {
-    return true;
-  }
-  return false;
+export function antigravityAuthAction(account: Account, verificationStatusMap?: Record<string, string>) {
+  const reason = account.disabled_reason || verificationStatusMap?.[account.id];
+  const error = account.quota_error;
+  const cli = account.agy_quota_check;
+  const current = cli?.fallback_succeeded ? undefined : cli?.error;
+  if (reason === 'tos_violation' || current?.reason === 'TOS_VIOLATION' || error?.reason === 'TOS_VIOLATION') return null;
+  if (current?.reason === 'VALIDATION_REQUIRED' || current?.validation_url
+    || error?.reason === 'VALIDATION_REQUIRED' || error?.validation_url
+    || error?.message?.includes('Verify your account') || error?.message?.includes('VALIDATION_REQUIRED')) return 'verify';
+  if (reason?.startsWith('invalid_grant') || error?.message?.includes('invalid_grant')
+    || [current?.reason, error?.reason].some(code => code === 'invalid_grant' || code === 'ANTIGRAVITY_QUOTA_AUTH_REQUIRED')) return 'login';
+  return reason === 'verification_required' ? 'verify' : null;
+}
+
+export function isAccountNeedsReauth(account: Account, verificationStatusMap?: Record<string, string>): boolean {
+  return antigravityAuthAction(account, verificationStatusMap) !== null;
+}
+
+export function formatAntigravityAvailableCredits(account: Account): string {
+  const amounts = (account.quota?.credits ?? [])
+    .flatMap((credit) => credit.credit_amount == null ? [] : [Number.parseFloat(String(credit.credit_amount).replace(/,/g, '').trim())])
+    .filter(Number.isFinite);
+  if (amounts.length === 0) return '';
+  return amounts.reduce((total, amount) => total + amount, 0).toFixed(2).replace(/\.?0+$/, '');
 }
 
 export function getAntigravityQuotaDisplayItems(
   account: Account,
   _displayGroups: DisplayGroup[],
-  { inferLegacyWindows = true } = {},
+  { inferLegacyWindows = true, nowMs = Date.now() } = {},
 ): AgQuotaDisplayItem[] {
   const effectiveQuota = resolveEffectiveAntigravityQuota(
     account.quota,
-    Date.now(),
+    nowMs,
     Boolean(account.disabled),
   );
   const models = effectiveQuota?.models || [];
   const tier = getSubscriptionTier(effectiveQuota);
   const isFree = tier === 'FREE';
   const stale = effectiveQuota?.quota_data_stale || effectiveQuota?.quota_summary_stale || undefined;
-  // Model percentages can stand in for legacy records only. A modern summary
-  // may omit a window or be unavailable while model data still succeeds.
+  // Older snapshots mix window IDs with real models. Never infer one
+  // window from another (e.g. Gemini weekly as the missing 5h reading).
   const legacyModels = inferLegacyWindows && !stale && effectiveQuota?.quota_summary_updated_at == null
-    ? models
+    ? getAntigravityModelReadings(effectiveQuota)
     : [];
   const summaryWindows = (effectiveQuota?.quota_summary_groups ?? [])
     .filter(group => !isRetiredArgonSummaryGroup(group.id))
@@ -671,7 +633,7 @@ export function getAntigravityQuotaDisplayItems(
 
   const claudeWeeklyResetAt = Date.parse(claudeWeekly?.reset_time ?? '');
   const claude5hBlocked = !isFree && !stale && claudeWeekly?.summary_exhausted === true
-    && (Number.isNaN(claudeWeeklyResetAt) || claudeWeeklyResetAt > Date.now());
+    && (Number.isNaN(claudeWeeklyResetAt) || claudeWeeklyResetAt > nowMs);
   if (claude5h || claude5hBlocked) {
     result.push({
       key: 'claude:5h',
@@ -768,41 +730,47 @@ const ANTIGRAVITY_QUOTA_WINDOW_IDS = new Set([
   'carbon:weekly', 'gemini-carbon-wtu-weekly',
 ]);
 
-export function getAntigravityModelQuotaDisplayItems(account: Account): AgQuotaDisplayItem[] {
-  const effectiveQuota = resolveEffectiveAntigravityQuota(
-    account.quota,
-    Date.now(),
-    Boolean(account.disabled),
-  );
+function getAntigravityModelReadings(quota?: QuotaData) {
   const summaryWindowIds = new Set(
-    (effectiveQuota?.quota_summary_groups ?? []).flatMap((group) =>
+    (quota?.quota_summary_groups ?? []).flatMap((group) =>
       (group.windows ?? []).map((win) => win.id),
     ),
   );
-  return (effectiveQuota?.models ?? [])
-    .filter(({ name }) =>
-      !ANTIGRAVITY_QUOTA_WINDOW_IDS.has(name)
-      && !summaryWindowIds.has(name)
-      && !isRetiredArgonSummaryWindow(name),
-    )
-    .map((model) => ({
-      key: model.name,
-      label: model.display_name || getAntigravityModelDisplayName(model.name),
-      percentage: model.percentage,
-      resetTime: model.reset_time,
-      stale: effectiveQuota?.quota_data_stale || undefined,
-    }));
+  return (quota?.models ?? []).filter(({ name }) =>
+    !ANTIGRAVITY_QUOTA_WINDOW_IDS.has(name)
+    && !summaryWindowIds.has(name)
+    && !isRetiredArgonSummaryWindow(name),
+  );
+}
+
+export function getAntigravityModelQuotaDisplayItems(
+  account: Account,
+  nowMs: number = Date.now(),
+): AgQuotaDisplayItem[] {
+  const effectiveQuota = resolveEffectiveAntigravityQuota(
+    account.quota,
+    nowMs,
+    Boolean(account.disabled),
+  );
+  return getAntigravityModelReadings(effectiveQuota).map((model) => ({
+    key: model.name,
+    label: model.display_name || getAntigravityModelDisplayName(model.name),
+    percentage: model.percentage,
+    resetTime: model.reset_time,
+    stale: effectiveQuota?.quota_data_stale || undefined,
+  }));
 }
 
 export function buildAntigravityAccountPresentation(
   account: Account,
   displayGroups: DisplayGroup[],
   t: Translate,
+  nowMs: number = Date.now(),
 ): UnifiedAccountPresentation {
-  const tierBadge = getAntigravityTierBadge(account.quota);
   const quotaItems = getAntigravityQuotaDisplayItems(
     account,
     displayGroups,
+    { nowMs },
   ).map((item) => {
     if (item.blockedByWeekly) {
       const reason = t('common.shared.quota.weeklyLimitReached');
@@ -826,7 +794,7 @@ export function buildAntigravityAccountPresentation(
       hintText: item.stale ? t('common.shared.quota.cachedRefreshFailed') : undefined,
       resetText: [
         item.stale ? t('common.shared.quota.cachedRefreshFailed') : '',
-        item.resetTime ? formatResetTimeDisplay(item.resetTime, t) : '',
+        item.resetTime ? formatResetTimeDisplay(item.resetTime, t, nowMs) : '',
       ].filter(Boolean).join(' · '),
       resetAt: item.resetTime,
     };
@@ -835,9 +803,7 @@ export function buildAntigravityAccountPresentation(
   return {
     id: account.id,
     displayName: account.email,
-    planLabel: tierBadge.label,
-    planTitle: tierBadge.rawTier || tierBadge.label,
-    planClass: tierBadge.className,
+    ...planFields(getPlatformPlanBadge("antigravity", account, t)),
     quotaItems,
   };
 }
@@ -942,15 +908,14 @@ function getCodexQuotaWindowTitle(
 export function buildCodexAccountPresentation(
   account: CodexAccount,
   t: Translate,
+  nowMs: number = Date.now(),
 ): UnifiedAccountPresentation {
   if (isCodexChatgptPlanAccount(account) && getCodexServiceSourceId(account) === account.id) {
     const source = t('chatgptPlan.title');
-    const planBadge = getCodexPlanBadgePresentation(account);
     return {
       id: account.id,
       displayName: account.account_name?.trim() || account.email || source,
-      planLabel: account.plan_type?.trim() || account.service_source_plan_badge ? planBadge.label : source,
-      planClass: withCodexPlanBadgeStyle(planBadge.className),
+      ...planFields(getPlatformPlanBadge("codex", account, t)),
       // This authorization has no official remaining-quota endpoint.
       quotaItems: [],
     };
@@ -958,9 +923,9 @@ export function buildCodexAccountPresentation(
   // Verified bindings borrow original account display data only. Endpoint
   // credentials, eligibility and runtime health never consume this copy.
   account = getCodexServiceAccountDisplay(account);
-  const displayName = isCodexApiKeyAccount(account)
+  const displayName = getCodexAccountAlias(account) || (isCodexApiKeyAccount(account)
     ? resolveCodexAccountDisplayName(account, t("common.apiKeyAccount"))
-    : account.email;
+    : account.email);
   const effectiveQuota = getCodexEffectiveQuotaPercentages(account.quota);
   const weeklyBlocksHourlyHint = effectiveQuota.weeklyBlocksHourly
     ? t("codex.quota.weeklyBlocksHourly", "周额度为 0，5小时额度已不可用")
@@ -986,7 +951,7 @@ export function buildCodexAccountPresentation(
             quotaClass: getCodexQuotaClass(window.percentage),
             valueText: `${window.percentage}%`,
             resetText: window.resetTime
-              ? formatCodexResetTime(window.resetTime, t)
+              ? formatCodexResetTime(window.resetTime, t, nowMs)
               : "",
             resetAt: window.resetTime,
             hintText: [
@@ -1039,7 +1004,7 @@ export function buildCodexAccountPresentation(
         defaultValue: "Credits：{{value}}",
       }),
       resetText: monthlyCreditUsage.resetTime
-        ? formatCodexResetTime(monthlyCreditUsage.resetTime, t)
+        ? formatCodexResetTime(monthlyCreditUsage.resetTime, t, nowMs)
         : "",
       resetAt: monthlyCreditUsage.resetTime,
       used: monthlyCreditUsage.used,
@@ -1074,7 +1039,7 @@ export function buildCodexAccountPresentation(
             quotaClass: getCodexQuotaClass(window.percentage),
             valueText: `${window.percentage}%`,
             resetText: window.resetTime
-              ? formatCodexResetTime(window.resetTime, t)
+              ? formatCodexResetTime(window.resetTime, t, nowMs)
               : "",
             resetAt: window.resetTime,
             hintText,
@@ -1091,26 +1056,31 @@ export function buildCodexAccountPresentation(
       quotaClass: getCodexQuotaClass(codeReviewMetric.percentage),
       valueText: `${codeReviewMetric.percentage}%`,
       resetText: codeReviewMetric.resetTime
-        ? formatCodexResetTime(codeReviewMetric.resetTime, t)
+        ? formatCodexResetTime(codeReviewMetric.resetTime, t, nowMs)
         : "",
       resetAt: codeReviewMetric.resetTime,
       hintText: t("codex.quota.codeReview", "Code Review"),
     });
   }
-  const planBadge = isCodexPendingOAuthAccount(account)
-    ? {
-        label: t("codex.pendingAuth.badge", "待授权"),
-        className: "pending-auth",
-      }
-    : getCodexPlanBadgePresentation(account);
-
   return {
     id: account.id,
     displayName,
-    planLabel: planBadge.label,
-    planClass: withCodexPlanBadgeStyle(planBadge.className),
+    ...planFields(getPlatformPlanBadge("codex", account, t)),
     quotaItems: placeCodexMonthlyCreditsLast(quotaItems),
   };
+}
+
+export function getClaudeQuotaErrorMessage(
+  account: ClaudeAccount,
+  t: Translate,
+): string | undefined {
+  if (isClaudeSessionInvalid(account)) {
+    return t(
+      "claude.quota.sessionInvalidHint",
+      "登录已失效，显示的是失效前的额度。请重新登录；如果无法登录，账号可能已被停用。",
+    );
+  }
+  return account.quota_error?.message?.trim() || undefined;
 }
 
 export function buildClaudeAccountPresentation(
@@ -1152,10 +1122,9 @@ export function buildClaudeAccountPresentation(
   return {
     id: account.id,
     displayName: getClaudeAccountDisplayEmail(account),
-    planLabel: getClaudePlanBadge(account) || t("claude.desktopOAuth.planUnknown", "订阅未知"),
-    planClass: getClaudePlanBadgeClass(account),
+    ...planFields(getPlatformPlanBadge("claude_manager", account, t)),
     quotaItems,
-    sublineText: account.quota_error?.message,
+    sublineText: getClaudeQuotaErrorMessage(account, t),
     sublineClass: account.quota_error ? "critical" : undefined,
   };
 }
@@ -1195,7 +1164,6 @@ export function buildGitHubCopilotAccountPresentation(
 ): UnifiedAccountPresentation {
   const displayName =
     account.email ?? account.github_email ?? account.github_login;
-  const planBadge = getGitHubCopilotPlanBadge(account);
   const usage = getGitHubCopilotUsage(account);
   const includedText = t("githubCopilot.usage.included", "Included");
   const premiumUsageText =
@@ -1238,8 +1206,7 @@ export function buildGitHubCopilotAccountPresentation(
   return {
     id: account.id,
     displayName,
-    planLabel: getGitHubCopilotPlanBadgeLabel(planBadge),
-    planClass: getGitHubCopilotPlanBadgeClass(planBadge),
+    ...planFields(getPlatformPlanBadge("github-copilot", account, t)),
     quotaItems: [
       {
         key: "inline",
@@ -1281,11 +1248,6 @@ export function buildWindsurfAccountPresentation(
   const usageMode = getWindsurfOfficialUsageMode(account);
   const credits = getWindsurfCreditsSummary(account);
   const quotaSummary = getWindsurfQuotaUsageSummary(account);
-  const rawPlan =
-    getWindsurfResolvedPlanLabel(account) ?? credits.planName?.trim() ?? null;
-  const normalizedPlan = getWindsurfPlanDisplayName(
-    rawPlan ?? account.plan_type ?? null,
-  );
   const quotaItems: UnifiedQuotaMetric[] = [];
   const cycleText = credits.planEndsAt
     ? formatWindsurfResetTime(credits.planEndsAt, t)
@@ -1434,8 +1396,7 @@ export function buildWindsurfAccountPresentation(
     id: account.id,
     displayName:
       account.email?.trim() || getWindsurfAccountDisplayEmail(account),
-    planLabel: rawPlan || normalizedPlan,
-    planClass: getWindsurfPlanBadgeClass(rawPlan ?? account.plan_type ?? null),
+    ...planFields(getWindsurfPlanPresentation(account, credits.planName)),
     cycleText: usageMode === "quota" ? "" : cycleText,
     quotaItems,
   };
@@ -1545,7 +1506,6 @@ export function buildCodebuddyAccountPresentation(
   t: Translate,
   groupQuota = false,
 ): UnifiedAccountPresentation {
-  const planLabel = getCodebuddyPlanBadge(account);
   const usage = getCodebuddyUsage(account);
   const quotaItems = groupQuota
     ? buildCodebuddySuiteCategoryMetrics(account, t, "codebuddy")
@@ -1554,8 +1514,7 @@ export function buildCodebuddyAccountPresentation(
   return {
     id: account.id,
     displayName: getCodebuddyAccountDisplayEmail(account),
-    planLabel,
-    planClass: resolveSimplePlanClass(planLabel),
+    ...planFields(getPlatformPlanBadge("codebuddy", account, t)),
     quotaItems,
     ...buildUsageStatusSubline(
       usage.isNormal,
@@ -1572,8 +1531,7 @@ export function buildWorkbuddyAccountPresentation(
   groupQuota = false,
   international = false,
 ): UnifiedAccountPresentation {
-  const internationalPlan = international ? getWorkbuddyAiPlan(account) : null;
-  const planLabel = internationalPlan?.label ?? getWorkbuddyPlanBadge(account);
+  const expired = !international && workbuddyNeedsReauthorization(account);
   const usage = getWorkbuddyUsage(account);
   const credits = international ? getWorkbuddyAiCredits(account) : null;
   const quotaItems: UnifiedQuotaMetric[] = credits?.left != null ? [{
@@ -1607,14 +1565,13 @@ export function buildWorkbuddyAccountPresentation(
   return {
     id: account.id,
     displayName: getWorkbuddyAccountDisplayEmail(account),
-    planLabel,
-    planClass: internationalPlan?.style ?? resolveSimplePlanClass(planLabel),
+    ...planFields(getPlatformPlanBadge(international ? "workbuddy_ai" : "workbuddy", account, t)),
     quotaItems,
     ...buildUsageStatusSubline(
-      usage.isNormal,
+      !expired && usage.isNormal,
       t,
       "workbuddy.usageNormal",
-      "workbuddy.usageAbnormal",
+      expired ? "common.shared.quota.authExpired" : "workbuddy.usageAbnormal",
     ),
   };
 }
@@ -1623,7 +1580,6 @@ export function buildMiniMaxCodeAccountPresentation(
   account: MinimaxCodeAccount,
   t: Translate,
 ): UnifiedAccountPresentation {
-  const planLabel = getMinimaxCodePlanBadge(account);
   const groups = getMiniMaxCodeQuotaGroups(account, t);
   const resources = groups.flatMap((group) => group.items);
   const quotaItems: UnifiedQuotaMetric[] = resources.map((resource, index) => ({
@@ -1653,8 +1609,7 @@ export function buildMiniMaxCodeAccountPresentation(
   return {
     id: account.id,
     displayName: getMinimaxCodeAccountDisplayEmail(account),
-    planLabel,
-    planClass: resolveSimplePlanClass(planLabel),
+    ...planFields(getPlatformPlanBadge("minimaxcode", account, t)),
     quotaItems,
   };
 }
@@ -1663,15 +1618,24 @@ export function buildZcodeAccountPresentation(
   account: ZcodeAccount,
   t: Translate,
 ): UnifiedAccountPresentation {
-  const planLabel = getZcodePlanBadge(account);
   const usage = getZcodeUsage(account);
   const quotaItems: UnifiedQuotaMetric[] = [];
 
-  getZcodeQuotaGroups(account, t).forEach((group) => {
+  const remaining = getZcodeRemainingOnly(account);
+  if (remaining != null) {
+    quotaItems.push({
+      key: "remaining",
+      label: t("common.remainingQuota"),
+      percentage: 0,
+      quotaClass: "",
+      valueText: formatQuotaNumber(remaining),
+      left: remaining,
+      showProgress: false,
+    });
+  }
+  const groups = remaining == null ? getZcodeQuotaGroups(account, t) : [];
+  groups.forEach((group) => {
     group.items.forEach((resource, index) => {
-      if (resource.total <= 0 && resource.remain <= 0 && resource.used <= 0) {
-        return;
-      }
       const remainPercent =
         resource.remainPercent ??
         (resource.total > 0 ? (resource.remain / resource.total) * 100 : null);
@@ -1704,8 +1668,7 @@ export function buildZcodeAccountPresentation(
   return {
     id: account.id,
     displayName: getZcodeAccountDisplayEmail(account),
-    planLabel,
-    planClass: resolveSimplePlanClass(planLabel),
+    ...planFields(getPlatformPlanBadge("zcode", account, t)),
     quotaItems,
     ...buildUsageStatusSubline(
       usage.isNormal,
@@ -1720,7 +1683,6 @@ export function buildT3codeAccountPresentation(
   account: T3CodeAccount,
   t: Translate,
 ): UnifiedAccountPresentation {
-  const planLabel = getT3codePlanBadge(account, t("t3code.planUnlinked"));
   const usage = getT3codeUsage(account);
   const quotaItems: UnifiedQuotaMetric[] = [];
 
@@ -1760,8 +1722,7 @@ export function buildT3codeAccountPresentation(
     displayName: hasT3codeResolvedIdentity(account)
       ? getT3codeAccountDisplayEmail(account)
       : t("t3code.pendingSyncIdentity"),
-    planLabel,
-    planClass: resolveSimplePlanClass(planLabel),
+    ...planFields(getPlatformPlanBadge("t3code", account, t)),
     quotaItems,
     ...buildUsageStatusSubline(
       usage.isNormal,
@@ -1777,7 +1738,6 @@ export function buildQoderAccountPresentation(
   t: Translate,
 ): UnifiedAccountPresentation {
   const subscription: QoderSubscriptionInfo = getQoderSubscriptionInfo(account);
-  const planLabel = getQoderPlanBadge(account);
   const userRemainingPercent =
     subscription.totalUsagePercentage != null
       ? clampPercent(100 - subscription.totalUsagePercentage)
@@ -1879,8 +1839,7 @@ export function buildQoderAccountPresentation(
   return {
     id: account.id,
     displayName: getQoderAccountDisplayEmail(account),
-    planLabel,
-    planClass: resolveSimplePlanClass(planLabel),
+    ...planFields(getPlatformPlanBadge("qoder", account, t)),
     quotaItems,
     cycleText: shouldShowQoderSubscriptionReset(subscription)
       ? formatMetricResetText(subscription.expiresAt, t)
@@ -1893,7 +1852,6 @@ export function buildTraeAccountPresentation(
   t: Translate,
 ): UnifiedAccountPresentation {
   const usage = getTraeUsage(account);
-  const planLabel = getTraePlanBadge(account);
   const usedPercent =
     typeof usage.usedPercent === "number" && Number.isFinite(usage.usedPercent)
       ? clampPercent(usage.usedPercent)
@@ -1958,8 +1916,7 @@ export function buildTraeAccountPresentation(
   return {
     id: account.id,
     displayName: getTraeAccountDisplayName(account),
-    planLabel,
-    planClass: getTraePlanBadgeClass(planLabel),
+    ...planFields(getPlatformPlanBadge("trae", account, t)),
     quotaItems,
     cycleText: formatMetricResetText(usage.nextBillingAt ?? usage.resetAt, t),
   };
@@ -1984,14 +1941,6 @@ export function buildKiroAccountPresentation(
   t: Translate,
 ): KiroAccountPresentation {
   const credits = getKiroCreditsSummary(account);
-  const rawPlan =
-    account.plan_name?.trim() ||
-    account.plan_tier?.trim() ||
-    credits.planName?.trim() ||
-    "";
-  const normalizedPlan = getKiroPlanDisplayName(
-    rawPlan || account.plan_type || null,
-  );
   const promptMetrics = buildCreditMetrics(
     credits.promptCreditsUsed,
     credits.promptCreditsTotal,
@@ -2062,8 +2011,7 @@ export function buildKiroAccountPresentation(
     userIdText: getKiroAccountDisplayUserId(account),
     signedInWithText,
     addOnExpiryText,
-    planLabel: rawPlan || normalizedPlan,
-    planClass: getKiroPlanBadgeClass(rawPlan || normalizedPlan),
+    ...planFields(getKiroPlanPresentation(account, credits.planName)),
     accountStatus,
     accountStatusReason,
     isBanned: accountStatus === "banned",
@@ -2097,7 +2045,6 @@ export function buildCursorAccountPresentation(
   account: CursorAccount,
   t: Translate,
 ): CursorAccountPresentation {
-  const planLabel = getCursorPlanDisplayName(account);
   const usage = getCursorUsage(account);
   const quotaItems: UnifiedQuotaMetric[] = [];
   const quotaLabel = usage.allowancePeriod === "weekly"
@@ -2185,8 +2132,7 @@ export function buildCursorAccountPresentation(
   return {
     id: account.id,
     displayName: getCursorAccountDisplayEmail(account),
-    planLabel,
-    planClass: getCursorPlanBadgeClass(account.membership_type?.trim() || account.plan_type, account),
+    ...planFields(getPlatformPlanBadge("cursor", account, t)),
     isBanned: isCursorAccountBanned(account),
     quotaItems,
   };
@@ -2230,13 +2176,10 @@ export function buildGrokAccountPresentation(
     },
   );
 
-  const planBadge = getGrokPlanBadge(account);
   return {
     id: account.id,
     displayName: getGrokAccountDisplayEmail(account),
-    planLabel: planBadge || t("common.none", "暂无"),
-    // Missing tier (暂无) uses Free styling, not red unknown.
-    planClass: planBadge ? "plan-badge-default" : "free",
+    ...planFields(getPlatformPlanBadge("grok", account, t)),
     quotaItems,
   };
 }
@@ -2245,7 +2188,6 @@ export function buildZedAccountPresentation(
   account: ZedAccount,
   t: Translate,
 ): UnifiedAccountPresentation {
-  const planLabel = getZedPlanBadge(account);
   const usage = getZedUsage(account);
   const editUsedPercent =
     usage.chatMessagesUsedPercent == null
@@ -2293,8 +2235,7 @@ export function buildZedAccountPresentation(
   return {
     id: account.id,
     displayName: getZedAccountDisplayEmail(account),
-    planLabel,
-    planClass: resolveSimplePlanClass(planLabel),
+    ...planFields(getPlatformPlanBadge("zed", account, t)),
     quotaItems,
     sublineText: account.subscription_status?.trim() || undefined,
   };

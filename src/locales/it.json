@@ -1,5 +1,78 @@
 {
+  "codexRepair": {
+    "transport": "Trasporto WebSocket",
+    "hint": "Se prima di ogni risposta vedi riconnessioni da 1/5 a 5/5, disattiva per provare lo streaming HTTP.",
+    "target": "Si applica a {{name}}",
+    "title": "Ripristina impostazioni",
+    "description": "Reimposta config.toml mantenendo accesso e chat. Conserva solo l’ultima copia locale.",
+    "backup": "Ultimo ripristino {{time}}",
+    "undo": "Annulla ripristino",
+    "reset": "Ripristina",
+    "enable": "Attiva WebSocket",
+    "disable": "Disattiva WebSocket",
+    "resetConfirm": "Le impostazioni personalizzate, inclusi MCP e modelli, saranno rimosse. I servizi collegati saranno riconfigurati all’avvio. Salva il lavoro.",
+    "undoConfirm": "L’ultima copia sostituirà config.toml. Le modifiche successive andranno perse.",
+    "enableConfirm": "Consenti WebSocket e torna alla connessione integrata per gli account ufficiali. Salva il lavoro.",
+    "disableConfirm": "Gli account ufficiali useranno un profilo HTTPS separato. Alcune chat potrebbero non essere visibili. Salva il lavoro.",
+    "restart": "Applica e riavvia",
+    "prepare": "Prepara la CLI",
+    "saved": "Impostazioni applicate.",
+    "changed": "Impostazioni cambiate. Verifica e riprova.",
+    "conflict": "Nome del fornitore HTTP già in uso.",
+    "invalid": "Connessione sconosciuta. Verifica o ripristina config.toml."
+  },
+  "switchNotice": {
+    "label": "Avvisi cambio account",
+    "inherit": "Predefinito ({{mode}})",
+    "off": "Disattivati",
+    "simple": "Semplice · Motivo",
+    "detailed": "Dettagliato · Email oscurata e quota",
+    "full": "Completo · Email, piano e quota",
+    "hint": "Un avviso per cambio nei client compatibili. Si usa la quota salvata.",
+    "privacy": "Chi usa una chiave con questa opzione vede nella chat email complete, piani, quote e orari di ripristino.",
+    "exhausted": "Quota esaurita. Account cambiato per continuare.",
+    "limit": "Limite di utilizzo raggiunto. Account cambiato per continuare.",
+    "auth": "Accesso negato. Account cambiato per continuare.",
+    "model": "Modello non disponibile. Account cambiato per continuare.",
+    "unavailable": "Richiesta non riuscita. Account cambiato per continuare.",
+    "saved": "Salvato {{time}}",
+    "reset": "Ripristino {{time}}",
+    "credits": "{{count}} crediti"
+  },
+  "acpRuntime": {
+    "workbuddy": "WorkBuddy non è disponibile. Installa o aggiorna l’app desktop oppure correggi il percorso.",
+    "antigravity": "La CLI di Antigravity (agy) non è disponibile. Installala, aggiornala o correggi il percorso.",
+    "help": "{{platform}} non disponibile · Risolvi"
+  },
+  "acpProgress": {
+    "reviewQuota": "Limite verifiche · Chiedi conferma",
+    "reviewRetry": "Limite verifiche · Riprova alle {{time}}",
+    "reviewFailed": "Verifica non riuscita · Chiedi conferma",
+    "reviewHint": "Azione non eseguita. Seleziona “Chiedi approvazione” e riprova.",
+    "rebuilding": "Ricostruzione sessione",
+    "reading": "Lettura cronologia",
+    "starting": "Avvio di {{platform}}",
+    "connecting": "Connessione a {{platform}}",
+    "resuming": "Ripresa della sessione di {{platform}}",
+    "waiting": "In attesa di una risposta da {{platform}}",
+    "switching": "Cambio di account {{platform}}",
+    "quota": "Limite raggiunto, cambio di account",
+    "auth": "Autorizzazione non disponibile, cambio di account",
+    "seconds": "{{count}} s"
+  },
+  "acpSwitch": {
+    "turnTimeout": "Richiesta scaduta dopo {{seconds}} secondi senza progressi da {{platform}}. Puoi continuare in questa chat.",
+    "connectionClosed": "La connessione alla CLI di {{platform}} si è chiusa in modo imprevisto. Puoi continuare in questa chat.",
+    "noFinalAnswer": "Il modello non ha fornito una risposta finale. Puoi continuare in questa chat.",
+    "continuationConflict": "{{platform}} non ha potuto verificare la sessione o il risultato dello strumento. Invia un messaggio qui per continuare. Le azioni precedenti non verranno ripetute automaticamente.",
+    "noAnswer": "L’agente si è fermato dopo aver letto la cronologia senza rispondere. Puoi continuare in questa chat.",
+    "platform": "Passaggio da {{from}} a {{to}} in corso. Se necessario verranno consultati i messaggi precedenti di questa chat.",
+    "account": "L’account {{to}} è cambiato. Ripristino della conversazione in corso.",
+    "quota": "L’account {{to}} attuale ha raggiunto la quota o il limite di richieste. Cambio di account in corso.",
+    "auth": "Autorizzazione dell’account {{to}} attuale non riuscita. Cambio di account in corso."
+  },
   "antigravityLaunch": {
+    "reloadUnconfirmed": "Account cambiato. Impossibile confermare il riavvio del servizio. Riavvia il client selezionato.",
     "desktopRestartRequired": "Account cambiato. Chiudi e riapri l’app desktop di Antigravity per applicare la modifica.",
     "standaloneAcp": "Sincronizza ACP autonomo / plugin IDE",
     "standaloneAcpReconnect": "Riconnetti ACP autonomo per usare questo account nelle nuove sessioni.",
@@ -40,6 +113,8 @@
     "pathLabel": "Percorso di avvio",
     "switchAndCopy": "Cambia e copia",
     "sharedInstanceStart": "Cambia account condiviso e avvia",
+    "desktopSwitchHint": "Il solo cambio aggiorna le credenziali. Il client aperto può mantenere il vecchio account. Cambia e avvia riapre il client. Se mancano progetti, controlla account e istanza.",
+    "desktopSignInHint": "All’autorizzazione Google salvata per questo account manca un permesso richiesto dalle versioni più recenti di Antigravity per desktop. Se l’app ti disconnette, autorizza di nuovo l’account tramite Google.",
     "ideSharedAccountHint": "Da Antigravity IDE 2.6 tutte le istanze condividono lo stesso accesso a Google. Cambiare account qui influisce anche sulle altre istanze aperte.",
     "sharedInstanceHint": "Le altre istanze di Antigravity restano aperte e potrebbero usare il nuovo account.",
     "sharedInstanceRestart": "Verrà riavviata solo l’istanza selezionata.",
@@ -51,6 +126,7 @@
     "sharedCopySource": "Copia la cartella di configurazione dell’istanza selezionata.",
     "title": "Scegli client",
     "switchOnly": "Cambia soltanto",
+    "desktopAccountSelected": "Cockpit ha selezionato {{email}}. Verifica con quale account hai effettuato l’accesso ad Antigravity.",
     "switchAndLaunch": "Cambia e avvia",
     "homeDirectory": "Cartella utente",
     "invalidDirectory": "Scegli una cartella esistente.",
@@ -58,11 +134,22 @@
     "shared": "Accesso Google condiviso da {{clients}}.",
     "sharedHint": "I client che condividono l’accesso Google possono cambiare account insieme.",
     "clientOnly": "Questo client usa un accesso separato.",
+    "isolateCli": "Usa un accesso separato per la CLI",
+    "isolatedHint": "Solo questa CLI usa l’account scelto. Ogni account ha una propria cartella home, impostazioni e cronologia. Gli accessi del desktop e della CLI predefinita non cambiano.",
+    "launchIsolated": "Avvia separatamente",
+    "isolatedVersion": "Controlla o aggiorna la CLI ufficiale agy per accedere separatamente.",
+    "isolatedFailed": "Impossibile preparare il profilo CLI separato. Verifica i permessi della cartella e riprova.",
     "cliAuth": "agy segue le proprie impostazioni di autenticazione. Una chiave API o le credenziali Google Cloud configurate hanno la precedenza.",
     "cliMissing": "agy non trovato. Installa la versione ufficiale di Antigravity CLI e riprova.",
     "terminalFailed": "Impossibile preparare il terminale. {{error}}",
     "switchedTerminalFailed": "Account cambiato, ma non è stato possibile aprire il terminale. {{error}}",
-    "quickSwitchSetting": "Si applica al cambio rapido in Antigravity IDE. Nella finestra dell’account puoi scegliere ogni volta se avviare."
+    "quickSwitchSetting": "Si applica al cambio rapido in Antigravity IDE. Nella finestra dell’account puoi scegliere ogni volta se avviare.",
+    "syncT3Code": "Sostituisci anche l’account Antigravity in T3 Code",
+    "syncT3CodeHint": "Aggiorna le credenziali locali del provider Antigravity in T3 Code per questo account (supporta token Team / unificati).",
+    "t3CodeSyncFailed": "Account cambiato, ma la sincronizzazione con T3 Code non è riuscita. {{error}}",
+    "t3CodeSyncedLive": "T3 Code sincronizzato (applicato subito)",
+    "t3CodeSyncedSaved": "T3 Code sincronizzato (applicato al prossimo avvio o ricaricamento)",
+    "t3CodeNotFound": "Installazione o directory dati di T3 Code non trovata."
   },
   "pelican": {
     "caseKinds": {
@@ -151,7 +238,11 @@
       "historyMissing": "Test non trovato nella cronologia.",
       "invalidId": "Identificativo del record non valido.",
       "providerUnavailable": "Il fornitore o la chiave API salvata non è disponibile.",
-      "providerChanged": "L’indirizzo o il protocollo è cambiato. Avvia un nuovo test."
+      "providerChanged": "L’indirizzo o il protocollo è cambiato. Avvia un nuovo test.",
+      "fingerprintDataUnavailable": "Impossibile caricare i dati del rilevatore. Controlla la rete e riprova.",
+      "fingerprintImageRequired": "La modalità immagine richiede il rendering preventivo delle sfide.",
+      "fingerprintImageFailed": "Rendering delle immagini di sfida non riuscito.",
+      "fingerprintProbeUnavailable": "Sonda tokenizzatore non disponibile per questa destinazione."
     },
     "title": "Test account",
     "description": "Confronta gli account in parallelo con la stessa istruzione. Una domanda non dimostra un calo di capacità.",
@@ -224,7 +315,93 @@
     "providerModelMismatch": "Modello diverso: richiesto {{requested}}, ricevuto {{responded}}.",
     "providerSearch": "Cerca fornitore o nome chiave",
     "providerEmpty": "Nessun fornitore corrispondente",
-    "providerClear": "Azzera selezione"
+    "providerClear": "Azzera selezione",
+    "fingerprint": {
+      "modeSwitchAria": "Modalità di test",
+      "modeBenchmark": "Test capacità",
+      "modeFingerprint": "Impronta modello",
+      "resultsTitle": "Risultati impronta modello",
+      "description": "Identifica il modello reale tramite le preferenze numeriche Dubias su 3 sfide indipendenti. Confronta account OAuth ufficiali e provider API nello stesso batch.",
+      "disclaimer": "Le probabilità sono stime relative al set chiuso Dubias e servono solo per verifica incrociata.",
+      "bankTitle": "Banca di riferimento Dubias",
+      "bankReady": "{{models}} modelli · versione {{date}}",
+      "bankWillDownload": "Non scaricata (~7,5 MB scaricati automaticamente al primo avvio)",
+      "bankRefresh": "Verifica",
+      "bankDownloadNow": "Scarica ora",
+      "bankModels": "{{count}} modelli di riferimento",
+      "bankBuiltAt": "Creata il",
+      "sourceAccounts": "Account ufficiali",
+      "sourceProviders": "Provider API",
+      "mixedBatchHint": "Puoi selezionare entrambe le schede per confrontarle nello stesso batch.",
+      "accountModel": "Modello account",
+      "advancedOptions": "Opzioni avanzate",
+      "imageModeLabel": "Modalità sfida immagine",
+      "imageModeHelp": "Renderizza i prompt in PNG in scala di grigi casuale per ridurre i filtri proxy. Richiede modelli con visione.",
+      "imageModeBadge": "Modalità immagine",
+      "tokenizerOptionLabel": "Sonda differenziale tokenizzatore",
+      "tokenizerOptionHelp": "Invia 12–22 brevi richieste extra per identificare il tokenizzatore e rilevare derive di baseline.",
+      "tokenizerLabel": "Tokenizzatore",
+      "tokenizerProbing": "Sonda {{done}}/{{total}}",
+      "tokenizerClass": "Classe tokenizzatore",
+      "rawTokenizerReport": "Report grezzo tokenizzatore",
+      "requestSummary": "{{targets}} target · {{requests}} richieste principali",
+      "probeExtraSummary": "+ fino a {{max}} sonde tokenizzatore",
+      "preparingImages": "Rendering immagini…",
+      "startAction": "Avvia impronta",
+      "requested": "Richiesto",
+      "returned": "Restituito",
+      "challengeIndex": "Turno {{index}}",
+      "prediction": "Modello stimato",
+      "probUnavailable": "Non calibrato",
+      "sequencePassed": "Sequenza valida",
+      "baselineDriftHint": "I token in ingresso sono cambiati tra sonde base identiche ({{start}} → {{end}}). Possibili aggiunte dinamiche, cambio rotta o scarto nel conteggio.",
+      "baselineRange": "Token base: {{start}} → {{end}}",
+      "stopProbe": "Ferma sonda",
+      "inspectDetails": "Dettagli",
+      "detailOverview": "Candidati",
+      "detailSamples": "Campioni",
+      "detailTokenizer": "Tokenizzatore",
+      "transport": "Canale",
+      "family": "Famiglia",
+      "probability": "Affidabilità",
+      "score": "Punteggio",
+      "phase": {
+        "preparing": "Preparazione banca…",
+        "sampling": "Campionamento di 3 sfide…",
+        "scoring": "Calcolo impronta…",
+        "probing": "Sonda tokenizzatore in corso…",
+        "finished": "Completato"
+      },
+      "verdict": {
+        "match": "Corrisponde al modello richiesto",
+        "same_family": "Stessa famiglia, variante diversa",
+        "mismatch": "Differisce dal modello dichiarato",
+        "low_confidence": "Affidabilità bassa",
+        "unlisted": "Modello assente nella banca",
+        "not_model": "Sequenza anomala — classifica omessa",
+        "unscorable": "Numeri validi insufficienti"
+      },
+      "warning": {
+        "response_model_changed": "Il modello restituito è cambiato durante il test",
+        "low_confidence": "Affidabilità sotto il 75%",
+        "sequence_rejected": "Anomalia di sequenza",
+        "baseline_drift": "Deriva di baseline",
+        "partial_samples": "Campioni parziali",
+        "calibration_unavailable": "Calibrazione non disponibile",
+        "claimed_model_unlisted": "Modello dichiarato non elencato"
+      },
+      "tokenizerStatus": {
+        "pending": "In attesa",
+        "running": "In analisi",
+        "completed": "Completato",
+        "stopped": "Interrotto prima",
+        "unavailable": "Conteggio non disponibile",
+        "failed": "Sonda fallita"
+      },
+      "effortDefault": "Predefinito (ometti)",
+      "effortNone": "Nessuno",
+      "effortMinimal": "Minimo"
+    }
   },
   "proxyManagement": {
     "subtitle": "Gestisci proxy condivisi, percorso predefinito e associazioni degli account.",
@@ -242,6 +419,9 @@
     "inheritsPlatformHint": "Usa il proxy della piattaforma se attivo, altrimenti le impostazioni proxy predefinite."
   },
   "common": {
+    "weeklyResetSoonFirst": "Primo rinnovo settimanale",
+    "remainingQuota": "Quota residua",
+    "secondUnit": "s",
     "diagnosticOriginal": "Errore originale",
     "moreActions": "Altre azioni",
     "activeFilters": "Filtri · {{count}}",
@@ -255,6 +435,9 @@
       "unauthorized": "Impossibile autenticare la richiesta locale di automazione degli account.",
       "invalidAccountId": "Indica un ID account dalla piattaforma selezionata o dall’elenco dei membri del servizio API.",
       "accountNotFound": "Account non trovato sulla piattaforma selezionata.",
+      "invalidTag": "I tag non possono essere vuoti e non possono superare 20 caratteri.",
+      "groupNotFound": "Il gruppo di account Codex richiesto non è stato trovato.",
+      "groupNameAmbiguous": "Più di un gruppo di account Codex ha quel nome. Usa invece l’ID del gruppo.",
       "operationFailed": "Cockpit Tools non ha completato l’operazione. Controlla i registri dell’applicazione.",
       "appPathMissing": "Imposta il percorso del client in Cockpit Tools e riprova a cambiare account.",
       "appPathMissingAfterSwitch": "L’account è stato cambiato. Imposta il percorso del client prima di avviarlo.",
@@ -325,6 +508,7 @@
       "resetsAt": "Ripristino",
       "offline": "Offline · dati in cache"
     },
+    "operationFailedTitle": "Operazione non riuscita",
     "networkErrors": {
       "recoveryExhausted": "Ripetuti errori di comunicazione con il servizio a monte hanno superato il limite di recupero di questa richiesta. I tentativi automatici sono stati interrotti. Controlla il proxy o la rete prima di riprovare; questo errore non indica che la quota dell’account sia esaurita.",
       "upstream": "questo servizio a monte",
@@ -334,12 +518,24 @@
       "localProxyUnavailable": "Impossibile connettersi al proxy locale «{{proxy}}». Verifica che il servizio proxy sia in esecuzione.",
       "directConnection": "Connessione a {{target}} non riuscita. Controlla la rete e riprova.",
       "directTimeout": "Tempo scaduto per la connessione a {{target}}. Controlla la rete e riprova.",
-      "upstreamPayloadTooLarge": "Il server a monte ha rifiutato la richiesta perché le sue dimensioni ({{size}}) superano il limite. Comprimi la cronologia della conversazione o avviane una nuova, poi riprova.",
+      "upstreamPayloadTooLarge": "Il server a monte ha rifiutato la richiesta perché le sue dimensioni ({{size}}) superano il limite. Prova a comprimere la cronologia della conversazione e a inviare di nuovo la richiesta. Se anche la compressione non riesce, avvia una nuova conversazione e riporta solo un breve riepilogo.",
+      "deepseekCompactionTooLarge": "Non è possibile riassumere questa conversazione entro il limite di dimensione delle richieste di DeepSeek. Avvia una nuova conversazione con il contesto essenziale.",
       "recoveryExhaustedLargeRequest": "Ripetuti errori o timeout dell'upstream hanno interrotto i tentativi automatici per questa richiesta voluminosa ({{size}}). La cronologia o le immagini potrebbero aver superato il timeout di invio o di attesa della risposta; compatta la conversazione o avviane una nuova e riprova. Questo errore non indica quota esaurita.",
       "proxyLargeRequestTimeout": "L'invio di questa richiesta voluminosa ({{size}}) a {{target}} tramite proxy “{{proxy}}” è andato in timeout prima della risposta. Cronologia o immagini troppo grandi potrebbero aver superato il limite del proxy o dell'upstream; compatta la conversazione, avviane una nuova o controlla il proxy.",
       "directLargeRequestTimeout": "L'invio di questa richiesta voluminosa ({{size}}) a {{target}} è andato in timeout prima della risposta. Cronologia o immagini troppo grandi potrebbero aver superato il timeout di invio o dell'upstream; compatta la conversazione o avviane una nuova e riprova."
     },
     "codexUsage": {
+      "choiceCatalogMissing": "Aggiungi il modello al catalogo e salva. Il test usa un percorso temporaneo.",
+      "averageRemaining": "Residuo medio",
+      "choiceNext": "Prossime richieste",
+      "choiceAuto": "Automatico",
+      "choiceHint": "L’account verrà usato dalla prossima richiesta solo in questa chat.",
+      "choiceUnavailable": "Account non disponibile o modello non supportato. Scegli un altro account o torna alla selezione automatica.",
+      "choiceHistory": "Impossibile trasferire la cronologia in sicurezza. Torna alla selezione automatica o usa questo account in una nuova chat.",
+      "choiceFailed": "Scelta non confermata. Aggiorna per verificare.",
+      "choiceChanged": "L’account della chat è cambiato in un’altra finestra. Aggiorna e scegli di nuovo.",
+      "choiceSaved": "Salvato per la prossima richiesta.",
+      "choiceEmpty": "Nessun account per questa piattaforma.",
       "fiveHourRemaining": "Residuo 5 ore",
       "weeklyRemaining": "Residuo settimanale",
       "sonnetWeeklyRemaining": "Residuo settimanale Sonnet",
@@ -352,6 +548,7 @@
       "overallSpeedWithThinking": "Velocità con ragionamento",
       "streamingSpeed": "Velocità di streaming",
       "contextShort": "Contesto",
+      "contextWindowPending": "Da confermare",
       "title": "Quota e utilizzo",
       "session": "Chat attuale",
       "available": "Disponibili",
@@ -365,6 +562,9 @@
       "aggregateHint": "Somma delle percentuali rimanenti, senza ponderazione per capacità del piano. Colori come nella panoramica degli account: ≥80% verde, ≥40% giallo, ≥10% arancione, meno del 10% rosso. Nessun colore di quota per i valori sconosciuti.",
       "waiting": "In attesa dei dati di utilizzo della chat",
       "refreshFailed": "Aggiornamento della quota non riuscito. I risultati precedenti sono conservati. Riprova.",
+      "accountRefreshFailed": "Aggiornamento delle quote degli account non riuscito. Riprova.",
+      "quotaReadFailed": "Impossibile caricare le quote più recenti. Riprova.",
+      "quotaReadAfterRefreshFailed": "Quote degli account aggiornate, ma il riepilogo non è stato caricato.",
       "refreshPartial": "Impossibile aggiornare alcune quote. I risultati disponibili sono conservati.",
       "hostUnavailable": "Cockpit Tools è disconnesso. L’aggiornamento è sospeso.",
       "refreshing": "Aggiornamento…",
@@ -636,7 +836,8 @@
         "empty": "I dati da importare sono vuoti.",
         "sizeLimit": "Il file non deve superare {{limit}} MiB.",
         "countLimit": "Importa al massimo {{count}} account alla volta.",
-        "itemFailed": "Elemento {{index}}: {{error}}"
+        "itemFailed": "Elemento {{index}}: {{error}}",
+        "invalidJsonAt": "JSON non valido. Controlla la riga {{line}}, colonna {{column}}."
       },
       "externalImport": {
         "bundleInvalidJson": "Il pacchetto di importazione non è un JSON valido",
@@ -708,6 +909,20 @@
         "retry": "Rigenera le informazioni di autorizzazione",
         "timeoutRetry": "Aggiorna il link di autorizzazione",
         "waiting": "In attesa di autorizzazione...",
+        "accountSaved": "Account salvato",
+        "accountSaveFailed": "Impossibile salvare l’account",
+        "checkInApp": "Controlla il risultato nell’app",
+        "copyAuthLink": "Copia link di accesso",
+        "copyAuthFailed": "Impossibile copiare il link. Riprova.",
+        "codeRejected": "Codice rifiutato. Riapri il browser e incolla il nuovo codice di autorizzazione.",
+        "sessionTimeout": "Tempo scaduto. Riapri il browser per accedere.",
+        "denied": "Google non ha concesso l’accesso. Prova ad accedere di nuovo.",
+        "copyError": "Copia errore",
+        "retryLogin": "Impossibile completare l’accesso. Riapri il browser e riprova.",
+        "exchangeNetwork": "Impossibile contattare Google per completare l’accesso. Verifica la rete e il proxy, poi richiedi un nuovo codice.",
+        "emptyCode": "agy non ha ricevuto alcun codice. Riapri il link di accesso e incolla per intero il nuovo codice.",
+        "codeLabel": "Codice di autorizzazione",
+        "confirmCode": "Conferma accesso",
         "manualCallbackLabel": "Inserisci manualmente l'URL di callback",
         "manualCallbackPlaceholder": "Incolla l'URL di callback completo, ad es. http://localhost:1455/auth/callback?code=...&state=...",
         "devtoolsLogin": "Accedi con gli strumenti per sviluppatori WeChat",
@@ -908,7 +1123,17 @@
       "failed": "Operazione non completata. L’ultimo stato noto è conservato. Riprova.",
       "loginAttempt": "Accesso senza account identificato",
       "removed": "Account locale rimosso"
-    }
+    },
+    "scrollHorizontally": "Scorri in orizzontale per vedere altro",
+    "accountExport": {
+      "summary": "{{total}} selezionati · {{exported}} esportati · {{excluded}} esclusi · {{failed}} non riusciti",
+      "retry": "Riprova i non riusciti",
+      "unreadable": "Impossibile leggere questi account. Il file contiene solo gli account esportati correttamente.",
+      "excluded": "Non è possibile esportare questi tipi di account",
+      "retryFailed": "Nuovo tentativo non riuscito. Gli account già caricati sono stati conservati.",
+      "incomplete": "Esportazione incompleta. Impossibile leggere {{count}} account."
+    },
+    "accountDeletePending": "Eliminati {{count}} account. Restano da rimuovere alcuni file temporanei. {{error}}"
   },
   "geminiDesktop": {
     "title": "Gemini per desktop",
@@ -982,6 +1207,14 @@
     "oauthIdentityExists": "Questo account Google è già presente."
   },
   "nav": {
+    "toolLabels": {
+      "proxy": "Proxy",
+      "mcp": "MCP",
+      "skills": "Abilità",
+      "twoFactor": "2FA",
+      "logs": "Registro",
+      "settings": "Opzioni"
+    },
     "gemini": "Gemini",
     "workbuddyAi": "WorkBuddy AI",
     "overview": "Antigravity IDE​",
@@ -1024,7 +1257,9 @@
     "claude": "Claude",
     "openrouter": "OpenRouter",
     "opencode": "OpenCode",
-    "qoderCn": "Qoder CN"
+    "qoderCn": "Qoder CN",
+    "mcpManager": "Server MCP",
+    "skillsManager": "Competenze"
   },
   "sponsors": {
     "pageTitle": "Sponsor",
@@ -1213,6 +1448,8 @@
       "workingDir": "Directory di lavoro",
       "workingDirPlaceholder": "Per default usa il percorso corrente",
       "workingDirDesc": "All'avvio passerà prima a questa directory",
+      "wslCommand": "Comando WSL isolato",
+      "wslCommandHint": "Esegui nel terminale WSL e accedi separatamente la prima volta. Codex CLI usa una cartella dedicata per questa istanza. La connessione WSL del desktop non cambia.",
       "codexQuickConfig": {
         "title": "Contesto e limiti compatti",
         "presetLabel": "Preimpostazione di configurazione",
@@ -1248,6 +1485,7 @@
         "deselectModel": "Deseleziona",
         "selectModel": "Seleziona",
         "manageAction": "Gestisci canali",
+        "chatgptSubscription": "Piano ChatGPT",
         "missingSource": "Rotta mancante",
         "disabledSource": "Rotta disattivata",
         "unavailableSource": "Account non disponibile",
@@ -1442,6 +1680,10 @@
   },
   "settings": {
     "storageOverview": {
+      "runtimeIncluded": "Pacchetti di runtime (inclusi nel totale)",
+      "referenced": "Riferimento trovato, conservato",
+      "unconfirmed": "Uso non confermato, conservato",
+      "stalled": "Scansione dello spazio interrotta dopo 30 secondi senza progressi. Riprova.",
       "title": "Panoramica dello spazio",
       "estimated": "Utilizzo stimato",
       "available": "Spazio libero su disco {{size}}",
@@ -1456,6 +1698,19 @@
       "deletedEstimate": "Dimensione rimossa stimata {{size}}",
       "freeSpaceChange": "Variazione dello spazio libero su disco {{size}}"
     },
+    "acpStorage": {
+      "title": "Cache delle sessioni Antigravity e WorkBuddy",
+      "active": "In uso (conservata)",
+      "runtime": "Cache di esecuzione eliminabile",
+      "recovery": "Dati di ripristino eliminabili",
+      "clearRuntime": "Svuota solo la cache",
+      "clearAll": "Elimina anche i dati di ripristino",
+      "description": "Le sessioni attive sono conservate. Oltre 1 GiB si elimina prima la cache di esecuzione meno recente. Le sessioni inutilizzate per 30 giorni sono eliminate insieme ai dati di ripristino.",
+      "confirmRuntime": "Eliminare definitivamente {{size}} di cache di esecuzione conservando i dati di ripristino? La prossima ripresa potrebbe richiedere più tempo.",
+      "confirmAll": "Eliminare definitivamente {{size}} di cache e dati di ripristino? I client che dipendono da questi dati potrebbero non riuscire a riprendere. Le chat originali di Codex restano disponibili.",
+      "skipped": "Alcune sessioni sono cambiate. Ripeti la scansione.",
+      "more": "È mostrato solo il gruppo meno recente da eliminare. Ripeti la scansione dopo la pulizia."
+    },
     "instanceCleanup": {
       "title": "Pulizia istanze",
       "description": "Scansiona manualmente le cartelle delle istanze gestite e rimuovi i dati non referenziati dalle configurazioni delle istanze o dai processi in esecuzione. Nessuna eliminazione automatica.",
@@ -1463,6 +1718,7 @@
       "scanning": "Scansione…",
       "remove": "Elimina per sempre",
       "removing": "Eliminazione…",
+      "skippedClients": "Le piattaforme interessate sono state ignorate perché i dati dei processi di {{clients}} non sono disponibili. Chiudi queste app e ripeti la scansione.",
       "empty": "Nessuna cartella residua da rimuovere",
       "summary": "Trovate {{count}} cartelle, spazio occupato: {{size}}",
       "confirm": "Le seguenti cartelle, con sessioni, spazi di lavoro e cache, verranno eliminate definitivamente. Questa operazione è irreversibile.",
@@ -1478,6 +1734,8 @@
     "subtitle": "Personalizza la tua esperienza con Cockpit Tools.",
     "tabs": {
       "general": "Generale",
+      "appearance": "Aspetto",
+      "platforms": "Piattaforme",
       "network": "Rete",
       "about": "Informazioni",
       "data": "Gestione dati"
@@ -1495,6 +1753,9 @@
       "languageDesc": "Seleziona la lingua dell'interfaccia",
       "theme": "Tema",
       "themeDesc": "Passa dalla modalità chiara a quella scura",
+      "modernAccounts": "Layout moderno degli account",
+      "modernAccountsDesc": "Uniforma schede, menu di cambio piattaforma, barre degli strumenti e riquadri degli account. Disattiva per tornare al layout classico.",
+      "modernAccountsSaveFailed": "Impossibile salvare il layout. Riprova.",
       "themeLight": "Chiaro",
       "themeDark": "Scuro",
       "themeSystem": "Sistema",
@@ -1504,7 +1765,7 @@
       "autoRefresh": "Aggiornamento automatico quota Antigravity IDE",
       "codexAutoRefresh": "Aggiornamento automatico quota Codex",
       "autoRefreshDesc": "Frequenza di aggiornamento in background",
-      "antigravityAutoRefreshDesc": "Interroga l’API di Google per la quota all’intervallo scelto. Per fermare i controlli, disattiva l’aggiornamento automatico e le attività di risveglio al ripristino della quota. La sincronizzazione in tempo reale dell’indicatore esclude l’account attivo dai controlli.",
+      "antigravityAutoRefreshDesc": "Controlla periodicamente la quota con agy. La sincronizzazione in tempo reale esclude l’account corrente dai controlli periodici.",
       "codexAutoRefreshDesc": "Frequenza di aggiornamento in background",
       "autoRefreshDisabled": "Disabilitato",
       "autoRefreshCustom": "Personalizzato...",
@@ -1569,8 +1830,8 @@
       "codexPathReset": "Ripristina predefinito",
       "codexSyncWsl": "Sincronizza Codex con WSL",
       "codexSyncWslDesc": "Dopo il cambio dell'account Codex predefinito, anche auth.json e config.toml vengono scritti nella directory Codex in WSL.",
-      "codexAppUiInjection": "Quota del servizio API",
-      "codexAppUiInjectionDesc": "La barra di composizione di Codex collegato al servizio API mostra la quota del modello selezionato (quote GPT su 5 ore e settimanali, saldo DeepSeek o quota Grok), insieme alla velocità di uscita e ai riscontri cache della chat attuale. La finestra include quote, metriche della chat e statistiche del servizio API. Puoi passare dalle richieste della chat attuale a quelle dell’intero servizio, caricarne altre o aggiornare i dati. Senza un collegamento certo alla chat o tempi validi, le metriche interessate mostrano —. Mantieni Cockpit Tools in esecuzione in background; l’aggiornamento delle quote richiede una connessione di rete.",
+      "codexAppUiInjection": "Quota nella barra di Codex",
+      "codexAppUiInjectionDesc": "La barra di composizione di Codex collegato al servizio API mostra la quota del modello selezionato (quote GPT su 5 ore e settimanali, saldo DeepSeek o quota Grok), insieme alla velocità di uscita e ai riscontri cache della chat attuale. La finestra include quote, metriche della chat e statistiche del servizio API. Puoi passare dalle richieste della chat attuale a quelle dell’intero servizio, caricarne altre o aggiornare i dati. Senza un collegamento certo alla chat o tempi validi, le metriche interessate mostrano —. Mantieni Cockpit Tools in esecuzione in background; l’aggiornamento delle quote richiede una connessione di rete. WorkBuddy mostra i crediti residui dell’account collegato. Antigravity mostra la quota del modello selezionato e i crediti IA disponibili. Fai clic per visualizzare i dettagli o aggiornare i dati. Con il servizio API nativo locale puoi scegliere un account per questa chat o tornare alla selezione automatica nella finestra di utilizzo.",
       "codexAppUiInjectionPoolLabel": "Account",
       "codexAppUiInjectionWeeklyLabel": "Settimana",
       "codexAppUiInjectionFiveHourLabel": "5 h",
@@ -1689,8 +1950,8 @@
       "sideNavLayoutDesc": "Passa dal layout originale a quello classico della barra laterale",
       "sideNavLayoutOriginal": "Layout originale",
       "sideNavLayoutClassic": "Layout classico",
-      "antigravityDualSwitchNoRestart": "Cambio doppio senza riavvio",
-      "antigravityDualSwitchNoRestartDesc": "Durante il cambio account, la scrittura dei dati locali e il cambio fluido dell’estensione vengono eseguiti in un unico flusso, senza riavviare Antigravity IDE.",
+      "antigravityDualSwitchNoRestart": "Mantieni le finestre aperte",
+      "antigravityDualSwitchNoRestartDesc": "Con accesso condiviso si ricarica il servizio del client scelto. Gli IDE indipendenti usano l’estensione. Cambiare proxy può richiedere un riavvio.",
       "appAutoLaunch": "Avvia Cockpit Tools all'accesso",
       "appAutoLaunchDesc": "Avvia dopo l’accesso. Se Windows mostra errori PowerShell all’avvio, disattiva.",
       "startupWakeupDisabled": "Disattivato",
@@ -1867,6 +2128,7 @@
       "orcaAppPathDesc": "Lascia vuoto per usare il percorso predefinito"
     },
     "network": {
+      "externalTitle": "Rete esterna",
       "apiTitle": "API della cabina di pilotaggio antigravità",
       "wsService": "Servizio WebSocket",
       "wsServiceDesc": "Permetti programmi esterni (es. estensione VS Code) di connettersi",
@@ -1969,9 +2231,13 @@
         "usageTitle": "Spazio dei backup",
         "usageDesc": "Mostra lo spazio locale dei backup pianificati e degli snapshot delle piattaforme.",
         "usageEmpty": "Nessun backup locale trovato.",
+        "repairUsage": "Ogni istanza conserva gli ultimi 3 backup di riparazione rapida automatica indipendentemente dai giorni pianificati. Spazio recuperabile di {{size}}.",
+        "cleanupRepair": "Pulisci vecchie riparazioni",
+        "repairConfirm": "Liberare circa {{size}}? Verranno mantenuti gli ultimi 3 backup di riparazione automatica per istanza e quelli manuali o di origine sconosciuta.",
         "cleanupBehavior": "Pulisci backup comportamento",
-        "behaviorCleanupConfirm": "Pulire i vecchi backup del comportamento? Verrà conservato il più recente per piattaforma e istanza. I JSON/ZIP pianificati non saranno eliminati.",
+        "behaviorCleanupConfirm": "Pulire i vecchi backup del comportamento? Verrà conservato il più recente per piattaforma e istanza. I JSON/ZIP pianificati non saranno eliminati. Sono inclusi i backup delle riparazioni manuali e delle versioni precedenti. I nuovi backup di riparazione rapida automatica di Codex sono gestiti separatamente.",
         "sources": {
+          "codexRepair": "Riparazione sessioni Codex",
           "scheduled": "JSON/ZIP pianificati",
           "behavior": "Snapshot comportamento",
           "claude": "Claude",
@@ -2028,6 +2294,7 @@
         "feedback": {
           "running": "Creazione del backup...",
           "runSuccess": "Backup salvato in {{path}}",
+          "timeSaveFailed": "Impossibile registrare l’ora del backup ({{error}}).",
           "runSuccessWithCleanup": "Backup salvato in {{path}} e {{count}} backup scaduti rimossi",
           "runFailed": "Backup non riuscito: {{error}}",
           "deleteSuccess": "Backup eliminato",
@@ -2275,6 +2542,22 @@
   },
   "accounts": {
     "agyQuota": {
+      "methods": "Verifica della quota",
+      "timeout": "Tempo di verifica scaduto",
+      "official": "CLI ufficiale (consigliata)",
+      "officialHint": "Per impostazione predefinita si usa la CLI ufficiale agy. Il metodo non cambia automaticamente in caso di errore.",
+      "directRisk": "Verifica diretta con token (rischio)",
+      "quotaDenied": "Accesso alla quota negato",
+      "subscriptionRequired": "Abbonamento richiesto",
+      "identityMismatch": "Account CLI diverso",
+      "directWarning": "La sezione 6 dei termini di Google vieta alle app di terze parti di usare direttamente le credenziali OAuth di Antigravity al di fuori dell’ambiente ufficiale. Le violazioni possono causare la sospensione dell’accesso ad Antigravity.",
+      "selected": "Metodo attuale: {{method}}",
+      "enableDirect": "Attiva verifica diretta per questo account",
+      "restoreCli": "Torna alla CLI",
+      "directScope": "Solo per questo account, Cockpit invierà il token di accesso direttamente a Google per le verifiche manuali e automatiche della quota. Puoi tornare alla CLI in qualsiasi momento.",
+      "switchedFailed": "Metodo cambiato, ma la verifica non è riuscita. Riprova o torna al metodo precedente.",
+      "terms": "Termini di Google",
+      "faq": "FAQ ufficiali",
       "userinfoConnectionClosed": "Connessione a Google interrotta",
       "queryFailed": "Consultazione agy non riuscita",
       "cliDiagnostic": "Ambiente CLI",
@@ -2295,19 +2578,20 @@
       "cliRequired": "CLI non installata",
       "cliOutdated": "CLI obsoleta",
       "install": {
-        "bannerMissingTitle": "Installa Antigravity CLI (agy) per leggere la quota ufficiale",
+        "bannerMissingTitle": "Installa agy CLI",
         "bannerOutdatedTitle": "agy v{{current}} è obsoleto (richiesto v{{minimum}}+)",
-        "bannerDesc": "Puoi aggiornare le quote anche senza installare agy.",
+        "bannerDesc": "L’accesso e il rinnovo richiedono agy v{{version}} o successiva.",
         "installAction": "Installa agy",
         "upgradeAction": "Aggiorna agy",
         "configureAction": "Configura percorso",
-        "dismissAction": "Nascondi",
+        "dismissAction": "Ricorda tra 24 ore",
         "installingShort": "Installazione...",
         "modalTitle": "Installa e configura Antigravity CLI (agy)",
         "statusLabel": "Stato attuale",
         "statusReady": "Pronto (v{{version}})",
         "statusOutdated": "Obsoleto (v{{version}})",
         "minimumVersionLabel": "Versione minima",
+        "versionRequirements": "Quota v{{quota}}+ · Accesso v{{login}}+",
         "currentPathLabel": "Percorso attivo",
         "defaultPathLabel": "Percorso predefinito",
         "autoSectionTitle": "Installa dalla fonte ufficiale",
@@ -2328,11 +2612,14 @@
           "checksum": "Verifica SHA-512 non riuscita. Installazione annullata e file temporanei rimossi.",
           "permission": "Permesso negato nella cartella di destinazione. Controlla i permessi o scegli un altro percorso.",
           "unsupportedPlatform": "Installazione integrata non disponibile su questo sistema. Segui la guida ufficiale.",
+          "archiveTooLarge": "La CLI estratta supera il limite di dimensione del programma di installazione. Installala manualmente seguendo la guida ufficiale.",
           "invalidPackage": "Manifesto o archivio ufficiale non valido. Riprova più tardi.",
           "verifyFailed": "L'eseguibile agy scaricato non si avvia su questo sistema. I file esistenti sono stati mantenuti.",
           "generic": "Installazione di agy non riuscita: {{error}}"
         }
-      }
+      },
+      "unsupported": "Al momento non è possibile mostrare la quota di questo account.",
+      "unsupportedShort": "Quota n/d"
     },
     "recycleBinDescription": "Gli account eliminati sono conservati in locale e possono essere ripristinati o esportati. Il ripristino non cambia automaticamente l’account attivo né avvia il client.",
     "autoSwitch": {
@@ -2354,7 +2641,9 @@
     "confirmDelete": "Sei sicuro di voler eliminare l'account {{email}}?",
     "badge": {
       "gcpTos": "Account GCP ToS",
-      "gcpTosTitle": "Account GCP ToS"
+      "gcpTosTitle": "Account GCP ToS",
+      "unifiedAuth": "Unificato",
+      "unifiedAuthTitle": "Accesso tramite OAuth unificato agy (compatibile Team / Enterprise)"
     },
     "columns": {
       "email": "E-mail",
@@ -2392,6 +2681,7 @@
       "desc": "Nessun account corrisponde ai filtri"
     },
     "view": {
+      "saveFailed": "Vista modificata, ma non salvata. Selezionala di nuovo per riprovare.",
       "compact": "Vista compatta",
       "list": "Vista elenco",
       "grid": "Vista schede"
@@ -2427,19 +2717,17 @@
       "renamePlaceholder": "Nuovo nome del tag",
       "renamingGlobal": "Rinomina del tag in tutti gli account:",
       "title": "Modifica tag",
-      "hint": "Fino a {{max}} tag. Ogni tag può contenere al massimo {{maxLength}} caratteri.",
+      "hint": "Ogni tag può contenere al massimo {{maxLength}} caratteri.",
       "empty": "Nessun tag disponibile",
       "suggestionsTitle": "Filtra tag",
       "suggestionsEmpty": "Nessun tag disponibile",
-      "inputPlaceholder": "Inserisci un tag (ne restano {{remaining}})",
-      "inputDisabledPlaceholder": "Limite tag raggiunto",
+      "inputPlaceholder": "Inserisci un tag",
       "add": "Aggiungi",
       "save": "Salva tag",
       "error": {
         "empty": "Il tag non può essere vuoto",
         "tooLong": "Il tag non può superare {{max}} caratteri",
-        "duplicate": "Il tag esiste già",
-        "tooMany": "Puoi aggiungere fino a {{max}} tag"
+        "duplicate": "Il tag esiste già"
       },
       "notesLabel": "Note",
       "notesPlaceholder": "Inserisci una nota. Lascia vuoto per cancellarla",
@@ -2530,11 +2818,31 @@
       "success": "OAuth autorizzato",
       "failed": "Autorizzazione OAuth non riuscita: {{error}}",
       "hint": "Consigliamo di completare Google OAuth nel browser.",
+      "pendingHint": "Salva l’indirizzo email e le note. Potrai accedere in seguito dalla scheda dell’account.",
+      "targetHint": "Accedi con l’account Google indicato sopra e incolla il codice di autorizzazione.",
       "pendingEmailPlaceholder": "Inserisci l’email dell’account Google",
       "start": "Avvia autorizzazione OAuth",
       "continue": "Ho autorizzato, continua",
       "linkLabel": "Link di autorizzazione",
-      "generatingLink": "Generazione link di autorizzazione..."
+      "generatingLink": "Generazione link di autorizzazione...",
+      "updateClient": "Aggiorna {{client}} alla versione {{version}} o successiva e riprova.",
+      "versionUnknown": "Impossibile verificare la versione del client. Controlla il percorso di installazione e riprova.",
+      "modeUnified": "Accesso Google",
+      "openGoogle": "Accedi con Google",
+      "authorizeNow": "Autorizza ora",
+      "method": "Metodo di accesso",
+      "unifiedRecommended": "Unificato (consigliato)",
+      "legacyCompatibility": "Precedente (compatibilità)",
+      "tryLegacy": "Prova il metodo precedente",
+      "legacyWarning": "Il metodo precedente salva l’account prima di controllare la quota. Google può ancora richiedere la verifica. Il metodo potrebbe essere incompatibile o smettere di funzionare.",
+      "unifiedHint": "Accedi a Google nel browser e copia il codice visualizzato.",
+      "unifiedCallbackPlaceholder": "Incolla il codice di Google",
+      "unifiedCliRequired": "OAuth richiede la CLI ufficiale agy (v1.5.28+). Installala o configurala prima.",
+      "cliProbeTimeout": "Tempo scaduto durante il controllo della versione di agy. Riprova.",
+      "cliProbeFailed": "Impossibile eseguire agy per controllare la versione. Verifica il percorso della CLI e riprova.",
+      "cliProbeInvalidVersion": "Versione di agy non riconosciuta. Controlla il risultato di agy --version.",
+      "unifiedCliOutdated": "La CLI agy installata è troppo vecchia per OAuth. Aggiorna alla v1.5.28+.",
+      "googleCallbackError": "Google ha restituito un errore OAuth ({{error}}). Per account Workspace / Team / Enterprise, passa alla modalità \"Unificata (agy)\" e riprova."
     },
     "token": {
       "desc": "Incolla refresh_token o JSON degli account per importare in blocco.",
@@ -2763,8 +3071,12 @@
     "switched": "Passato a {{email}}",
     "switchFailed": "Passaggio fallito: {{error}}",
     "antigravitySwitchBusy": "È in corso un cambio di account Antigravity. Riprova tra poco.",
+    "antigravityRenewalFailed": "Richiesta non riuscita. Controlla la connessione e riprova. I dati di accesso salvati restano invariati.",
     "antigravitySwitchPrepareTimeout": "La preparazione dell’account Antigravity è scaduta. Riprova.",
     "antigravityWindowsCredentialStoreCapacity": "Gestione credenziali di Windows potrebbe essere piena. Nel Pannello di controllo, apri Account utente e poi Gestione credenziali. Elimina solo le credenziali Windows che non usi più e riprova.",
+    "antigravityUnifiedLoginUnavailable": "Accesso non disponibile. Autorizza di nuovo l’account Google originale.",
+    "antigravityResumeLogin": "Accesso non disponibile. Autorizza di nuovo l’account Google originale per riprendere l’operazione.",
+    "antigravityInsufficientScope": "Mancano le autorizzazioni richieste. Autorizza di nuovo l’account Google originale.",
     "antigravityWindowsCredentialTooLarge": "Questa credenziale supera il limite Windows di 2.560 byte per voce.",
     "antigravitySwitchStateSaveFailed": "Le credenziali del client sono state cambiate, ma non è stato possibile salvare lo stato locale dell’account: {{error}}. Riprova il cambio.",
     "antigravityLegacyUnsupported": "Antigravity 2.0.0 e versioni successive non sono supportati qui. Scegli una versione di Antigravity precedente alla 2.0.0 oppure usa Antigravity IDE.",
@@ -2811,10 +3123,9 @@
       },
       "runHint": {
         "title": "Note di verifica",
-        "line1": "« Controlla ora » invia una richiesta chat minima simulando il client Antigravity IDE tramite gateway locale e protocollo ufficiale Language Server.",
+        "line1": "La verifica immediata invia una breve richiesta di chat tramite agy con ACP.",
         "line2": "Questa operazione consuma una piccola quantità di token (di solito un breve dialogo). Il consumo reale dipende da modello e policy dell’account.",
-        "line3": "Questa azione non modifica la configurazione delle attività di risveglio. Controlla solo la disponibilità dell’account e registra lo storico di controllo.",
-        "line4": "Se viene restituito un errore 403, è necessario verificare l'account o inviare un ricorso; il risultato includerà l'indirizzo e le azioni rapide."
+        "line3": "Questa azione non modifica la configurazione delle attività di risveglio. Controlla solo la disponibilità dell’account e registra lo storico di controllo."
       },
       "deleteConfirm": "Confermare l'eliminazione?"
     },
@@ -2853,7 +3164,7 @@
       "copyValidationUrl": "Copia URL di verifica",
       "tosViolationTitle": "Violazione TOS",
       "submitAppeal": "Invia ricorso",
-      "copyAppealUrl": "Copia link",
+      "copyAppealUrl": "Copia link del ricorso",
       "copyDebugInfo": "Copia informazioni di debug",
       "errorCode": "Codice errore: {{code}}",
       "trajectoryId": "ID traiettoria: {{id}}",
@@ -2954,10 +3265,7 @@
       "modeCrontab": "🧩 Crontab​",
       "modeQuotaReset": "🔄 Reset quota",
       "transportMode": "Metodo di riattivazione",
-      "transportLanguageServer": "Server del linguaggio",
-      "transportAcp": "ACP tramite CLI",
       "acpTokenLimit": "ACP usa il limite di output della CLI.",
-      "transportClientless": "Senza client",
       "modelSelect": "Selezione modelli",
       "targetNotListed": "Non presente nell’elenco attuale",
       "modelHint": "Nello stesso gruppo di quota, scegli un solo modello. Più modelli si attivano in sequenza.",
@@ -3048,6 +3356,9 @@
     "cancelDownload": "Annulla download",
     "installing": "Installazione in corso...",
     "authorizing": "In attesa dell'autorizzazione di sistema...",
+    "debAuthorizationHint": "Autorizza l’installazione nella finestra di sistema o annullala da lì.",
+    "debAuthorizationDelayed": "Ancora in attesa? Controlla che la finestra di autorizzazione non sia nascosta. In WSL potrebbe non apparire.",
+    "debManualInstall": "Una volta interrotto l’aggiornamento, puoi installare il pacchetto scaricato dal terminale.",
     "installFailed": "Installazione di sistema non riuscita. Riprova più tardi o scarica manualmente il pacchetto.",
     "restartRequiredAfterInstall": "L'aggiornamento è installato. Riavvia manualmente l'app per completare il passaggio.",
     "stoppingApiService": "Arresto del servizio API...",
@@ -3075,11 +3386,47 @@
     "other_group": "Altri modelli"
   },
   "codex": {
+    "skydive": {
+      "trial": "Prova",
+      "trialRemaining": "Restano ≈{{minutes}} / 60 min",
+      "resetAt": "Ripristino {{date}}"
+    },
+    "acpLaunch": {
+      "effortManagedByModel": "Impostato dal modello",
+      "instanceUnavailable": "Questa istanza non è più disponibile. Riapri l’anteprima per sceglierne un’altra.",
+      "modelUnavailable": "Il modello o il livello di ragionamento è cambiato. Riapri l’anteprima.",
+      "terminalHint": "Apri Codex nel terminale con questo account. Puoi scegliere una cartella di progetto.",
+      "removeTitle": "Eliminare il profilo di avvio?",
+      "profileOutdated": "Questo profilo è obsoleto. Eliminalo e avvia di nuovo per crearne uno nuovo.",
+      "managedKeyRotation": "Codex gestisce la chiave di questa connessione. Non puoi sostituirla separatamente."
+    },
+    "activeSwitch": {
+      "pendingSessions": "Sessioni in attesa",
+      "attention": "Vedi dettagli",
+      "subagentOf": "Sottoagente {{agent}} · Sessione principale {{parent}}",
+      "deferFailed": "Impossibile sospendere il cambio. Il conto alla rovescia continua. Riprova.",
+      "enable": "Consenti il cambio automatico di account durante le attività",
+      "hint": "Al riavvio dell’istanza desktop predefinita riprendono solo le attività interrotte dal cambio. Si usa il prompt di ripresa della sessione se abilitato, altrimenti quello predefinito.",
+      "needsRestart": "Abilita prima l’avvio di Codex al cambio di account. Altrimenti Cockpit attenderà la fine delle attività.",
+      "prompt": "Verifica i progressi, quindi continua l’attività interrotta dal cambio di account. Evita di ripetere le operazioni già completate.",
+      "countdown": "Soglia di quota raggiunta. Codex si riavvierà tra {{seconds}} s e riprenderà le attività interrotte.",
+      "wait": "Attendi la fine delle attività",
+      "results": "Risultati del ripristino delle sessioni",
+      "native": "Codex ha ripreso l’attività o è ancora in corso",
+      "started": "Cockpit ha avviato un nuovo turno",
+      "skipped": "Ignorata, non serve riprenderla",
+      "pending": "In attesa di conferma"
+    },
     "desktopResume": {
+      "observed": "Nuovo turno rilevato",
+      "cancel": "Annulla ripresa",
+      "cancelled": "Il client è stato avviato. La ripresa della sessione è stata annullata.",
       "waiting": "In attesa della conversazione originale…",
       "started": "È iniziato un nuovo turno nella conversazione originale.",
       "submitted": "Richiesta inviata. L’inizio del nuovo turno è ancora da confermare.",
       "uncertain": "La consegna è incerta. La richiesta non verrà inviata di nuovo.",
+      "clientNotReady": "La connessione al client non è pronta. Riprova quando si apre la finestra.",
+      "turnNotReady": "Ultimo scambio non verificato. Riprova dopo il caricamento della chat.",
       "notReady": "La conversazione originale non è pronta. Puoi riprovare.",
       "missingThread": "Impossibile trovare la conversazione da riprendere.",
       "missingAnchor": "Impossibile confermare la conversazione o l’ultimo turno prima del cambio.",
@@ -3151,6 +3498,17 @@
       }
     },
     "quotaHistory": {
+      "zoomIn": "Ingrandisci",
+      "zoomOut": "Riduci",
+      "spendable": "Oltre la riserva",
+      "nextRise": "Prossima ricarica",
+      "dailyCapacity": "Capacità giornaliera (limite settimanale ÷ 7)",
+      "observedDay": "Consumo rilevato · 24 ore",
+      "projection": "Stima a ciclo costante senza altri consumi o rinnovi",
+      "pool": "Riepilogo gruppo",
+      "reserve": "Riserva settimanale",
+      "expiresFirst": "Scade prima del ripristino",
+      "poolHint": "24 ore ogni 15 min. Account con peso uguale. Spazi vuoti per dati mancanti. Incrementi stimati.",
       "storage": {
         "title": "Archivio della cronologia",
         "recordCount": "Record salvati",
@@ -3206,13 +3564,35 @@
       "intervalInvalid": "Inserisci un numero intero da 1 a 1440.",
       "empty": "Nessuna rilevazione della quota in questo periodo.",
       "readFailed": "Impossibile caricare la cronologia della quota.",
-      "noAccount": "Aggiungi un account con abbonamento Codex per vedere la cronologia della quota."
+      "noAccount": "Aggiungi un account con abbonamento Codex per vedere la cronologia della quota.",
+      "included": "Account Codex nel periodo",
+      "incomplete": "Manca la cronologia di {{failed}} account su {{total}} in questo intervallo. Il totale è nascosto."
     },
     "quotaRecovery": {
       "title": "Avviso di ripristino della quota",
       "description": "PushPlus invia un avviso se l’aggiornamento rileva che la quota residua è salita ad almeno il 90%. Serve l’accesso alla rete esterna.",
       "token": "Token PushPlus",
       "settingsError": "Impossibile caricare o salvare le impostazioni dell’avviso."
+    },
+    "accountAlias": {
+      "edit": "Modifica nome account",
+      "name": "Nome visualizzato",
+      "placeholder": "Lascia vuoto per mostrare l’email",
+      "error": "Impossibile salvare il nome"
+    },
+    "switchOrder": {
+      "title": "Priorità di cambio",
+      "default": "Ordine predefinito",
+      "plan": "Piano",
+      "expiry": "Scadenza più vicina",
+      "resetCredit": "Carta di reimpostazione disponibile",
+      "resetCreditWithFirst": "Prima la carta di reimpostazione disponibile",
+      "resetCreditWithoutFirst": "Prima senza carta di reimpostazione disponibile",
+      "resetCreditHint": "Le carte scadute o usate non vengono conteggiate; l ordinamento e il cambio non usano mai una carta.",
+      "hint": "Confronta gli account idonei in ordine. Usa il residuo a breve termine o quello settimanale se è l’unico disponibile. A parità, scegli l’account inutilizzato da più tempo.",
+      "limits": "Soglie di cambio",
+      "global": "Usa impostazioni globali",
+      "limitHint": "Cambia se un saldo raggiunge la soglia o scende sotto di essa. Con 0% si esaurisce la quota."
     },
     "thresholds": {
       "shortCycle": "Quota breve",
@@ -3231,7 +3611,7 @@
     },
     "launchErrors": {
       "guardianBudgetRepairFailed": "Codex non ha potuto verificare la correzione del budget di Guardian. Controlla le impostazioni di Guardian per questa istanza ({{path}}) e riprova.",
-      "sessionRestoreFailed": "Riparazione delle sessioni non riuscita e ripristino incompleto. Avvio interrotto; controlla registri e backup prima di riprovare.",
+      "sessionRestoreFailed": "Riparazione delle sessioni non riuscita e ripristino incompleto. Controlla registri e backup prima di riprovare.",
       "bindingFailed": "Impossibile confermare l’account associato. Avvio interrotto; riprova a cambiare account.",
       "processScanFailed": "Impossibile verificare i processi precedenti in background. Avvio interrotto; riprova.",
       "proxyEntryFailed": "Impossibile avviare il proxy configurato. Nessun percorso alternativo utilizzato; riprova.",
@@ -3242,7 +3622,7 @@
     "oauthProxy": {
       "toggle": "Autorizza tramite proxy",
       "hint": "La finestra integrata, lo scambio dei token e il primo controllo quota usano questo proxy. Disattiva questa opzione se l’accesso richiede una finestra a comparsa.",
-      "macUnavailable": "Questa versione macOS non supporta il proxy nella finestra integrata.",
+      "macUnavailable": "Il proxy nella finestra di accesso integrata richiede macOS 14 o versioni successive.",
       "reauthExit": "Questo accesso usa questa uscita: {{name}}",
       "urlLabel": "Link proxy",
       "urlPlaceholder": "HTTP(S), SOCKS5 o link nodo",
@@ -3277,6 +3657,8 @@
       "apply": "Applica contesto"
     },
     "modelManagement": {
+      "onlyThisModel": "Mostra solo {{model}}",
+      "selectVisible": "Scegli i modelli visibili",
       "title": "Gestione modelli",
       "enabled": "Attiva",
       "disabled": "Segui ufficiale",
@@ -3284,10 +3666,10 @@
       "disable": "Disattiva gestione modelli",
       "manage": "Gestisci modelli",
       "disabledDescription": "Disattivata per impostazione predefinita. Modelli, ordine e livelli di ragionamento seguono il catalogo ufficiale.",
-      "enabledDescription": "Il catalogo configurato è attivo. Puoi aggiungere o rimuovere modelli e l’elenco non si aggiorna più con il catalogo ufficiale.",
+      "enabledDescription": "Questa istanza usa il suo elenco di modelli salvato. I nuovi modelli ufficiali vengono aggiunti automaticamente quando usi direttamente un account ChatGPT.",
       "routingManagedHint": "Il routing misto usa questo catalogo modelli solo durante l'esecuzione dell'istanza e lo ripristina all'arresto. Questo interruttore non cambia.",
       "enableConfirmTitle": "Attivare la gestione modelli?",
-      "enableConfirmDescription": "Codex userà il catalogo configurato qui. Puoi regolare i modelli, ma l’elenco non si aggiornerà più automaticamente.",
+      "enableConfirmDescription": "Codex userà l’elenco di modelli configurato qui. Puoi aggiungere, rimuovere e regolare i modelli.",
       "enableConfirmAction": "Attiva e configura"
     },
     "experimentalModelCatalog": {
@@ -3362,6 +3744,12 @@
         "weekly": "Settimanale"
       },
       "sessionResume": {
+        "quotaResume": "Riprendi al ritorno della quota entro 24 ore (lascia aperta l’app)",
+        "waitSeconds": "Attesa massima per la disponibilità di ogni sessione (secondi)",
+        "quotaRecovery": "Riprendi quando la quota di questo account torna disponibile",
+        "quotaRecoveryHint": "Quando aggiorna la quota, Cockpit tiene traccia del turno in corso in questa sessione. Se il turno non riesce perché la quota è esaurita, Cockpit invia il messaggio di continuazione una sola volta, appena si può riprendere a lavorare con lo stesso account nello stesso spazio di lavoro. È necessaria una sessione desktop avviata da Cockpit.",
+        "allRunning": "Tutte le sessioni in corso prima dell’arresto",
+        "allRunningHint": "Solo per istanze desktop. Dopo aver atteso la ripresa automatica di Codex, il prompt qui sotto viene inviato una volta a ogni sessione ancora interrotta da questo arresto.",
         "title": "Riprendi sessione",
         "enabled": "Invia un messaggio di continuazione all’avvio di questa istanza",
         "cliHint": "L’esecuzione nel terminale invia il messaggio configurato. Anteprima, copia e comandi personalizzati funzionano come sempre. Se il cambio è impostato per avviare questa istanza, il messaggio viene inviato in background.",
@@ -3402,7 +3790,9 @@
           "commandMac": "macOS: pkill -9 -f \"CODEX_HOME=<dir>\"​",
           "commandWin": "Windows: taskkill /F /PID <pid> (corrispondenza CODEX_HOME)"
         }
-      }
+      },
+      "followingLocal": "L’istanza predefinita segue",
+      "localSignIn": "Accesso locale a Codex"
     },
     "refreshSuccess": "Quota aggiornata",
     "refreshFailed": "Aggiornamento quota non riuscito: {{error}}",
@@ -3484,6 +3874,7 @@
       "unsupportedCountryRegion": "La regione di rete attuale non supporta l’aggiornamento dell’autorizzazione Codex. Il servizio di autorizzazione OpenAI ha rifiutato questa uscita di rete. Passa a una regione supportata e riprova."
     },
     "switchAuth": {
+      "profileBusy": "Un’altra operazione sta usando questo profilo Codex. Riprova al termine.",
       "reauthorizeTitle": "Autorizzazione Codex scaduta",
       "observationInstance": "Istanza osservata: {{instance}}",
       "reauthorizeDescription": "Non è stato possibile aggiornare le credenziali e access_token non è più disponibile per il servizio API. Autorizza di nuovo l’account per continuare.",
@@ -3578,6 +3969,8 @@
       "savedPath": "Percorso salvato"
     },
     "localAccess": {
+      "antigravityNativeRequired": "Usa la modalità Native Rust per aggiungere account Antigravity.",
+      "antigravityNoModels": "L’account Antigravity selezionato non ha restituito modelli disponibili.",
       "title": "Servizio API",
       "accountCount": "{{count}} account",
       "baseUrl": "Indirizzo",
@@ -3621,7 +4014,6 @@
         "save": "Salva raccolta",
         "freeNotice": "Gli account gratuiti non sono ancora supportati. Non è possibile selezionare account gratuiti.",
         "freeUnsupported": "Gli account gratuiti non sono ancora supportati",
-        "restrictFreeToggle": "Nascondi account Free fuori dal servizio",
         "sessionAffinityConfirmTitle": "Attivare l’affinità di sessione?",
         "sessionAffinityDescription": "Una volta attivata, la stessa conversazione proverà a mantenere lo stesso account. Se non è disponibile, il routing può cambiarlo; dopo la scadenza verrà scelto di nuovo un account.",
         "pendingOauthUnsupported": "Auth in sospeso esclusa",
@@ -3669,6 +4061,7 @@
       "testHttpFailed": "Il servizio è raggiungibile, ma la richiesta ha restituito HTTP {{status}}: {{detail}}.",
       "activateAction": "Avvia servizio API",
       "activateSuccess": "Passato al servizio API",
+      "terminalLaunchFailed": "Passaggio al servizio API completato. Impossibile aprire il terminale. {{error}}",
       "dashboardAction": "Pannello servizio",
       "manageDesc": "Gestisci in un solo posto statistiche del servizio API, membri, porta, chiave e test di connettività.",
       "memberOnlyLocal": "Locale/LAN",
@@ -3809,6 +4202,8 @@
       },
       "modelIdViewOnly": "Solo vista",
       "quotaPool": {
+        "average": "Media {{value}}%",
+        "credits": "{{value}} crediti",
         "title": "Pool quota",
         "hourlyShort": "5h​",
         "weeklyShort": "Settimana",
@@ -3936,6 +4331,7 @@
       "accountPoolHealth": {
         "title": "Stato account",
         "allAvailable": "Tutti OK {{count}}",
+        "unconfirmed": "In attesa {{count}}",
         "availableRatio": "Pronti {{available}}/{{total}}",
         "issueSummary": "Errore {{abnormal}} · Pausa {{cooldown}}",
         "detail": "OK {{available}}/{{total}}, errore {{abnormal}}, pausa {{cooldown}}, mancanti {{missing}}, auth {{authError}}, quota {{quotaLimited}}",
@@ -3945,6 +4341,7 @@
         "dialog": {
           "title": "Problemi account",
           "description": "Mostra i problemi del pool e dei singoli account. Le azioni sono disponibili solo per gli errori attribuiti al relativo account.",
+          "unconfirmedDetail": "In attesa {{count}}. Mancano dati aggiornati sugli account o sulle quote. Questi account non rientrano nel conteggio di quelli disponibili o con errori.",
           "noIssues": "Nessun problema da mostrare",
           "unscopedApiKey": "API Key corrente",
           "poolUnavailable": "Nessun account disponibile nel pool",
@@ -4009,6 +4406,8 @@
         "invalid": "Inserisci un ID modello senza spazi, fino a 200 caratteri."
       },
       "requestDetail": {
+        "affinityBusy": "Impossibile verificare la preferenza di sessione. Aggiorna e riprova.",
+        "affinityChanged": "La preferenza di sessione è cambiata o scaduta. Aggiorna per verificarla.",
         "invalidRequestId": "ID richiesta non valido.",
         "settingsChanged": "Un’altra operazione ha modificato le impostazioni. Riprova."
       }
@@ -4042,6 +4441,7 @@
     },
     "import": {
       "localDesc": "Importa account Codex da sessioni locali con accesso.",
+      "providerSyncFailed": "Account importati. Sincronizzazione dei fornitori di modelli non riuscita ({{error}}).",
       "localInstanceTitle": "Seleziona istanza",
       "localInstanceDesc": "Sono state rilevate più istanze Codex. Scegli da quale istanza importare l'account locale:",
       "importing": "Importazione dell'account locale...",
@@ -4105,7 +4505,8 @@
       "resetCreditExpiryMinutes": "{{minutes}} min",
       "resetCreditExpiryExpired": "Scaduto · dettagli",
       "resetCreditExpiryUrgent": "Scade presto: {{time}} · {{duration}}",
-      "resetCreditExpiryNormal": "Scade {{time}} · {{duration}}"
+      "resetCreditExpiryNormal": "Scade {{time}} · {{duration}}",
+      "resetCreditReported": "Il servizio indica {{count}} crediti. Nessuno dei crediti elencati è disponibile."
     },
     "quotaError": {
       "badge": "Errore quota",
@@ -4355,12 +4756,29 @@
         "max": "Massimo",
         "ultra": "Estremo"
       },
+      "quotaSkipped": "Saltato",
+      "quotaExhausted": "Saltato per quota esaurita",
       "scheduleQuotaResetHint": "L’attività si avvia in base all’ultimo orario registrato di reimpostazione della quota dell’account. L’intervallo di aggiornamento automatico di Codex rimane invariato.",
       "scheduleQuotaResetSummary": "Esegui dopo il reset della quota",
       "quotaResetWindowLabel": "Condizione di attivazione finestra di reset",
       "quotaResetWindowHint": "primary_window di solito corrisponde alla quota di 5 ore. Per gli utenti gratuiti, primary_window può corrispondere alla quota settimanale e variare in base all'abbonamento.",
       "quotaResetDelayLabel": "Ritardo dopo il ripristino",
       "quotaResetDelayInvalid": "Inserisci un numero intero di minuti non negativo nell’intervallo consentito.",
+      "accountStaggerLabel": "Intervallo scaglionato tra account",
+      "accountStaggerHint": "Se maggiore di 0, avvia un ciclo solo al reset della quota del 1° account, poi risveglia gli altri in sequenza dopo questo intervallo.",
+      "accountStaggerInvalid": "Inserisci un intero tra 0 e 1440 minuti.",
+      "accountStaggerDisabledPoolHint": "La coda scaglionata non è disponibile con il pool del servizio API; passa alla selezione manuale.",
+      "accountStaggerNeedTwoAccountsHint": "Seleziona almeno 2 account per attivare il risveglio scaglionato.",
+      "accountStaggerWindowWarn": "({{count}} − 1) account × {{minutes}} min = {{total}} min supera la tipica finestra di 5 ore; verifica l'intervallo.",
+      "accountStaggerOrderLabel": "Ordine di risveglio (il 1° account avvia al reset)",
+      "accountStaggerAnchorBadge": "Principale",
+      "accountStaggerMoveUp": "Sposta su",
+      "accountStaggerMoveDown": "Sposta giù",
+      "scheduleStaggerBadge": "Scaglionato {{minutes}} min",
+      "staggerProgressLabel": "Coda scaglionata {{completed}}/{{total}}",
+      "staggerNextAccount": "Prossimo: {{account}} ({{time}})",
+      "cancelStaggerRound": "Ferma coda",
+      "noticeStaggerCancelled": "Coda attiva di risveglio scaglionato fermata",
       "quotaResetWindowOptions": {
         "either": "Attiva quando si resetta primary_window o secondary_window",
         "primary_window": "Attiva solo al reset di primary_window",
@@ -4374,7 +4792,8 @@
       "runtimeConfigCodexCliPlaceholder": "es. /opt/homebrew/bin/codex",
       "runtimeConfigNodeLabel": "Percorso node",
       "runtimeConfigNodePlaceholder": "es. /opt/homebrew/bin/node",
-      "runtimeConfigApplyHint": "Dopo la modifica, fai clic su \"Ricontrolla CLI\" per salvare e applicare subito."
+      "runtimeConfigApplyHint": "Dopo la modifica, fai clic su \"Ricontrolla CLI\" per salvare e applicare subito.",
+      "manualRunStaggerConfirm": "Avviare ora il risveglio scaglionato «{{name}}»? L’account n. 1 verrà risvegliato subito e i restanti {{rest}} in background ogni {{minutes}} minuti."
     },
     "sessionManager": {
       "title": "Gestione sessioni",
@@ -4473,6 +4892,7 @@
         "confirm": "Copia sessioni"
       },
       "repairModal": {
+        "restorePins": "Ripristina elementi fissati dal backup",
         "historyDuplicateOrdinals": "Le seguenti cronologie contengono numeri di sequenza duplicati. La riparazione dell’indice le salta e quella completa non può proseguire. Seleziona «Ripara indice chat» per le altre sessioni.\n{{details}}",
         "projectsDeferredAction": "Chiudi l’istanza e seleziona Progetti locali nella finestra di riparazione delle sessioni.",
         "projectsStopHint": "Chiudi le istanze selezionate prima del ripristino. Puoi già vedere l’anteprima.",
@@ -4743,10 +5163,11 @@
       },
       "rebuildConfirm": {
         "title": "Riscansiona",
-        "message": "La cache dell’uso sessioni verrà svuotata e tutti i log rilette. Quota ufficiale e log del servizio API restano invariati. Continuare?"
+        "message": "Rileggere tutti i registri delle sessioni e sostituire i totali dopo la scansione riuscita? La quota ufficiale e i registri del servizio API restano invariati."
       },
       "errors": {
         "loadFailed": "Lettura uso sessioni non riuscita: {{error}}",
+        "rebuildIncomplete": "Scansione incompleta. I totali precedenti sono stati conservati. Controlla le cartelle delle sessioni e riprova.",
         "syncFailed": "Scansione uso sessioni non riuscita: {{error}}"
       },
       "summary": {
@@ -5148,7 +5569,7 @@
         "modelCustom": "Modello personalizzato…",
         "modelLabel": "Modello di test",
         "modelCustomPlaceholder": "ID modello, es. gpt-6.1-sol",
-        "modelHint": "Opzionale: modello comune. Vuoto = auto dal catalogo."
+        "modelHint": "Opzionale: modello comune. Vuoto = auto dal catalogo. Il test non modifica il catalogo salvato usato dal gruppo di account."
       },
       "enableAndStart": "Avvia",
       "instance": {
@@ -5244,6 +5665,13 @@
         "customMoveUp": "Sposta su",
         "customMoveDown": "Sposta giù",
         "customReset": "Reimposta ordine"
+      },
+      "responsesTools": {
+        "title": "Strumenti Responses",
+        "auto": "Automatico",
+        "search": "Cerca strumenti",
+        "code_mode_only": "Ricerca e modalità codice",
+        "hint": "Il rilevamento automatico usa i dati del fornitore. Attiva manualmente solo le funzioni supportate. La modalità codice vale solo per i modelli compatibili."
       },
       "websockets": {
         "title": "Consenti a Codex di usare Responses tramite WebSocket",
@@ -5475,6 +5903,7 @@
       "launchHint": "Salvato al cambio account e all’avvio da Cockpit. Riavvia il client attivo. Le nuove chat usano questo valore; modifica nel client la velocità delle chat esistenti."
     },
     "apiService": {
+      "statsPending": "I dati di utilizzo potrebbero essere incompleti finché non viene caricata la cronologia. Aggiorna per riprovare.",
       "providerQuotaStale": "Dati obsoleti",
       "providerQuotaUnitUnknown": "Unità sconosciuta",
       "inspection": {
@@ -5485,6 +5914,8 @@
       "navTitle": "Servizio API Codex",
       "title": "Servizio API Codex",
       "openPage": "Apri servizio API",
+      "useInCodex": "Passa al servizio API",
+      "useInCodexHint": "Arresta l’istanza predefinita di Codex e la collega al servizio API. L’istanza si riavvia se è attivo l’avvio automatico al cambio di account.",
       "openFullPage": "Vedi tutte le funzioni",
       "tabs": {
         "overview": "Panoramica servizio",
@@ -5649,6 +6080,21 @@
         "lastUsed": "Ultimo uso",
         "routingAccounts": "Account di routing"
       },
+      "largeUpload": {
+        "title": "Coda di caricamento locale",
+        "thresholdMib": "Soglia della coda",
+        "maxParallel": "Caricamenti simultanei",
+        "waitSeconds": "Attesa massima",
+        "recoverySeconds": "Tempo di recupero",
+        "status": "Preparazione {{preparing}} · Invio {{active}}/{{limit}} · In coda {{waiting}}",
+        "budget": "Posti {{slots}} · Dati {{size}}",
+        "pressure": "I nuovi invii grandi sono sospesi in attesa di una risposta. Le richieste piccole proseguono.",
+        "counts": "Dall’avvio · Coda piena {{rejected}} · Attese scadute {{timedOut}}",
+        "hint": "Le richieste HTTP Responses native (compact incluso) si fermano alla soglia dopo la decompressione. Le intestazioni di risposta liberano il posto. Il recupero riguarda solo le richieste accodate da 20 MiB in su. Restano validi i tempi più brevi e i limiti dei tentativi. Salva separatamente per applicare subito.",
+        "readFailed": "Impossibile leggere impostazioni o stato. Riprova o ripristina i valori predefiniti.",
+        "saveFailed": "Salvataggio non riuscito. Modifiche conservate. Riprova.",
+        "invalid": "Inserisci numeri interi negli intervalli indicati."
+      },
       "routing": {
         "optionsTitle": "Opzioni routing",
         "sessionIdentityMapping": "Mappatura ID sessione",
@@ -5658,6 +6104,8 @@
         "sessionIdentityMappingSaveNote": "Dopo la conferma, salva le impostazioni per applicare la modifica.",
         "sessionAffinity": "Affinità sessione",
         "sessionAffinityTtl": "Scadenza (secondi)",
+        "chatToolSearch": "Ricerca strumenti Chat",
+        "chatToolSearchHint": "Codex carica gli strumenti su richiesta per i provider Chat che supportano le chiamate di funzione. La ricerca web non viene attivata.",
         "responsesWebsockets": "Responses tramite WebSocket",
         "maxRetryCredentials": "Account retry",
         "maxRetryInterval": "Attesa retry",
@@ -5720,10 +6168,11 @@
         "reasoningEffortValue": "Rag. {{effort}}",
         "serviceTier": "Livello di servizio",
         "serviceTierValue": "Livello {{tier}}",
-        "requestedTier": "Richiesta: {{tier}}",
-        "responseTier": "Risposta: {{tier}}",
+        "requestedTier": "Richiesta del client: {{tier}}",
+        "responseTier": "Risposta del fornitore: {{tier}}",
         "billingTier": "Livello di stima: {{tier}}",
         "legacyTier": "Precedente: {{tier}}",
+        "accelerationUnconfirmed": "Il fornitore indica default. Accelerazione non confermata.",
         "serviceTierHint": "Il livello richiesto è il service_tier inviato al server e non conferma il livello di elaborazione effettivo. Con Codex OAuth, la risposta default non prova un declassamento dalla modalità rapida. Automatico indica che non è stato richiesto un livello specifico (campo omesso o impostato su auto).",
         "legacyTierHint": "Questo vecchio record combina livelli di richiesta e risposta. La fonte e il livello di elaborazione effettivo sono sconosciuti.",
         "upstreamModel": "Modello inviato",
@@ -5744,6 +6193,9 @@
         "tokenInput": "Ingresso",
         "tokenOutput": "Uscita",
         "tokenCache": "Cache",
+        "turnAccounting": "Totale per turno",
+        "acpContext": "Contesto",
+        "acpCredits": "Crediti usati",
         "tokenTotal": "Totale",
         "inputTextCharacters": "Caratteri in ingresso",
         "inputTextCharactersHint": "Conteggio dei caratteri Unicode nel testo di messaggi e istruzioni inviato con questa richiesta, inclusa la cronologia testuale inviata dal client.",
@@ -5753,8 +6205,8 @@
         "highTokenHint": "Richieste registrate che usano almeno {{threshold}} token",
         "speedAdjusted": "{{tier}} → Normale",
         "officialDefaultSpeed": "L’accesso ufficiale tramite abbonamento non consente di forzare la velocità. Questo tentativo è stato inviato alla velocità predefinita.",
-        "sentTier": "Invio: {{tier}}",
-        "originalTier": "Livello originale: {{tier}}",
+        "sentTier": "Invio del gateway: {{tier}}",
+        "originalTier": "Richiesta originale: {{tier}}",
         "moreFilters": "Altri filtri"
       },
       "timeouts": {
@@ -6024,6 +6476,17 @@
       "syncNow": "Sincronizza ora",
       "connectionOk": "Collegato",
       "syncVerified": "Sincronizzazione SSH verificata",
+      "daemonBusy": "Sincronizzato. Lascia Cockpit aperto per riprovare al termine del lavoro remoto.",
+      "daemonStillBusy": "Servizio ancora occupato. Sincronizza al termine.",
+      "daemonIdleUnknown": "Inattività non confermata. Nessun riavvio.",
+      "daemonUnavailable": "Controlla Python 3 e il socket di controllo Codex sull’host remoto.",
+      "daemonUnsupported": "Modalità di avvio sconosciuta. Riconnettiti manualmente.",
+      "daemonStopPending": "Arresto in corso. Riconnettiti più tardi.",
+      "daemonStartFailed": "Il nuovo servizio non è pronto. Riconnettiti in Codex.",
+      "projectionChanged": "Configurazione o servizio modificato. Controlla l’account prima della sincronizzazione.",
+      "accountUnconfirmed": "Account remoto non confermato. Verifica lo spazio di lavoro.",
+      "restartUnconfirmed": "Riavvio non confermato. Tentativi automatici interrotti.",
+      "interruptRestart": "Interrompi e riavvia",
       "connectionRefreshFailed": "Autenticazione sincronizzata. L’aggiornamento della connessione SSH è ancora in sospeso. Riprova più tardi.",
       "syncFailed": "Sincronizzazione SSH non riuscita",
       "syncedAs": "{{email}} sincronizzato · {{time}}",
@@ -6035,7 +6498,7 @@
       "footerHint": "L'interruttore si accende dopo il salvataggio; disattivalo in qualsiasi momento per interrompere la sincronizzazione automatica.",
       "formLead": "Dettagli dell'host remoto",
       "namePlaceholder": "per esempio. NAS domestico",
-      "syncOnSwitchHint": "Dopo aver salvato e selezionato, Codex passa all'autenticazione push a questo host",
+      "syncOnSwitchHint": "Sincronizza al cambio di account e riavvia Codex al termine delle attività remote.",
       "addAndSave": "Aggiungi e salva",
       "serverList": "Server",
       "serverListLead": "Scegli le destinazioni della sincronizzazione (selezione multipla)",
@@ -6747,6 +7210,8 @@
         "engineStep": "Prepara il motore",
         "engineHint": "Mihomo esegue i nodi e i gruppi proxy. Scaricalo o importa un archivio di installazione locale.",
         "addHint": "Installa Mihomo prima di aggiungere nodi proxy o importare abbonamenti.",
+        "readyHint": "Il motore proxy è pronto. Verifica separatamente la connessione al proxy.",
+        "addReadyHint": "Aggiungi un nodo proxy o importa un abbonamento, poi assegna un proxy a un account.",
         "missing": "Il motore proxy non è pronto. Le impostazioni proxy sono conservate; installa o ripara il motore per usarle.",
         "assignHint": "Il motore è pronto. Usa «Assegna» nell’elenco proxy per scegliere gli account. La connessione va verificata separatamente.",
         "manage": "Dettagli del motore",
@@ -6901,6 +7366,26 @@
       }
     },
     "requestDiagnostics": {
+      "clientOutcome": "Risposta finale al client",
+      "localOutcome": "Risposta finale al client (rifiuto locale)",
+      "reasoning": {
+        "client": "Ragionamento del client",
+        "upstream": "Ragionamento inviato",
+        "unspecified": "Non specificato",
+        "unknown": "Non riconosciuto",
+        "persistentRetry": "Nuovo tentativo di Persistent senza il campo non supportato reasoning.effort.",
+        "disabledHint": "Codex può inviare disabled in modalità Persistent. Il valore da solo non conferma la modalità."
+      },
+      "affinity": {
+        "assigned": "Account assegnato alla sessione",
+        "reused": "Riutilizzato l’account della sessione",
+        "parent": "Riutilizzato l’account della sessione padre",
+        "pinned": "Usato l’account specificato",
+        "inactive": "Questa preferenza di sessione non è più attiva.",
+        "clear": "Rimuovi preferenza",
+        "hint": "Viene rimossa solo la preferenza dell’account per questo chiamante, modello e sessione. La cronologia conserva il suo proprietario. Un nuovo tentativo manuale può selezionare lo stesso account.",
+        "cleared": "Preferenza rimossa. Riprova manualmente dal client."
+      },
       "cloudflareGatewayError": "Errore del gateway Cloudflare (HTTP {{status}}, Ray ID {{ray}})",
       "responseModel": "Modello dichiarato",
       "responseModelDiffers": "Il modello dichiarato è diverso da quello inviato.",
@@ -7175,7 +7660,9 @@
       "legacyReasonQuota": "Quota bassa",
       "legacyReasonManual": "Ripristino manuale",
       "legacyReasonCheck": "Controllo in background"
-    }
+    },
+    "standaloneSwitchRequiresDesktop": "Apri l’app desktop Cockpit Tools per applicare le impostazioni dell’istanza di questo account.",
+    "standaloneProfileMismatch": "Il terminale e l’app desktop usano cartelle Codex predefinite diverse. Cambia account nell’istanza desiderata."
   },
   "githubCopilot": {
     "title": "Gestione account GitHub Copilot",
@@ -7292,7 +7779,12 @@
     "switchTo": "Passa a questo account",
     "noRecommendation": "Nessun consiglio migliore",
     "noData": "Nessun dato",
-    "viewAllAccounts": "Visualizza tutti gli account"
+    "viewAllAccounts": "Visualizza tutti gli account",
+    "serviceMembers": "Membri",
+    "readUnavailable": "Account temporaneamente non disponibili",
+    "readFailed": "Impossibile caricare {{names}}. I dati esistenti restano visibili.",
+    "readSlow": "Caricamento di {{names}} in corso. I dati esistenti potrebbero essere obsoleti.",
+    "readWaiting": "In attesa di caricare {{names}}"
   },
   "error": {
     "fileCorrupted": {
@@ -7372,7 +7864,7 @@
       "enable": "Cambio automatico",
       "threshold": "Soglia di cambio",
       "thresholdDesc": "Il cambio automatico si attiva quando i gruppi di modelli monitorati raggiungono questa soglia percentuale",
-      "hint": "Passa automaticamente quando i gruppi di modelli monitorati raggiungono la soglia; con il monitoraggio crediti attivo si attiva anche quando i crediti rimanenti scendono sotto la soglia.",
+      "hint": "Questa impostazione vale per l’app desktop Antigravity e per Antigravity IDE. Il cambio automatico di account può avvenire quando la quota residua di un gruppo di modelli monitorato raggiunge la sua soglia o scende al di sotto. Se il monitoraggio dei crediti è attivo, il cambio può avvenire anche quando i crediti residui sono pari o inferiori alla loro soglia.",
       "creditsEnable": "Monitora crediti",
       "creditsThreshold": "Soglia crediti",
       "windowThresholdsEnable": "Soglie separate per 5 ore e settimana",
@@ -7953,7 +8445,7 @@
         "4": "impostazioni"
       },
       "outcomes": {
-        "0": "Capisci cosa può fare Multi-istanza (chiave) per te.",
+        "0": "Scegli una cartella di lavoro e un account per ogni progetto.",
         "1": "Usa il flusso consigliato in Multi-istanza (chiave) per ridurre errori.",
         "2": "Conferma un’esecuzione riuscita in Multi-istanza (chiave) prima di scalare."
       },
@@ -7962,7 +8454,7 @@
         "1": "Completa setup base e collegamenti richiesti in Multi-istanza (chiave).",
         "2": "Esegui un’operazione manuale in Multi-istanza (chiave) per verificare il risultato."
       },
-      "summary": "Questa sezione spiega come usare Multi-istanza (chiave) nel flusso quotidiano.",
+      "summary": "Esegui più client insieme. L’isolamento degli accessi dipende da client e versione. Consulta le note prima di collegare gli account.",
       "title": "Multi-istanza (chiave)"
     },
     "navTitle": "Manuale utente",
@@ -7978,19 +8470,7 @@
         "3": "account",
         "4": "impostazioni",
         "5": "diagnosi"
-      },
-      "outcomes": {
-        "0": "Capisci cosa può fare Codex / GitHub Copilot / Devin / Kiro per te.",
-        "1": "Usa il flusso consigliato in Codex / GitHub Copilot / Devin / Kiro per ridurre errori.",
-        "2": "Conferma un’esecuzione riuscita in Codex / GitHub Copilot / Devin / Kiro prima di scalare."
-      },
-      "steps": {
-        "0": "Apri la pagina di Codex / GitHub Copilot / Devin / Kiro.",
-        "1": "Completa setup base e collegamenti richiesti in Codex / GitHub Copilot / Devin / Kiro.",
-        "2": "Esegui un’operazione manuale in Codex / GitHub Copilot / Devin / Kiro per verificare il risultato."
-      },
-      "summary": "Questa sezione spiega come usare Codex / GitHub Copilot / Devin / Kiro nel flusso quotidiano.",
-      "title": "Piattaforme Codex / GitHub Copilot / Devin / Kiro"
+      }
     },
     "quickStart": {
       "cautions": {
@@ -8002,20 +8482,7 @@
         "1": "guida",
         "2": "flusso",
         "3": "account"
-      },
-      "outcomes": {
-        "0": "Capisci cosa può fare Avvio rapido (5 minuti) per te.",
-        "1": "Usa il flusso consigliato in Avvio rapido (5 minuti) per ridurre errori.",
-        "2": "Conferma un’esecuzione riuscita in Avvio rapido (5 minuti) prima di scalare."
-      },
-      "steps": {
-        "0": "Apri la pagina di Avvio rapido (5 minuti).",
-        "1": "Completa setup base e collegamenti richiesti in Avvio rapido (5 minuti).",
-        "2": "Esegui un’operazione manuale in Avvio rapido (5 minuti) per verificare il risultato.",
-        "3": "Per troubleshooting: Impostazioni -> Directory dati -> Apri, poi logs."
-      },
-      "summary": "Questa sezione spiega come usare Avvio rapido (5 minuti) nel flusso quotidiano.",
-      "title": "Avvio rapido (5 minuti)"
+      }
     },
     "resultCount": "{{count}} sezioni totali",
     "searchAria": "Cerca nel manuale",
@@ -8046,7 +8513,7 @@
       "summary": "Questa sezione spiega come usare Impostazioni e capacità di sistema nel flusso quotidiano.",
       "title": "Impostazioni e capacità di sistema"
     },
-    "subtitle": "Guida per scenari operativi. Prima capisci l’obiettivo, poi segui il flusso consigliato.",
+    "subtitle": "Avvia una guida o cerca come aggiungere account, cambiarli o usare più istanze.",
     "title": "Manuale utente",
     "wakeup": {
       "cautions": {
@@ -8434,7 +8901,7 @@
       "title": "Informazioni sulla gestione degli account CodeBuddy CN (clicca per espandere/comprimere)",
       "desc": "Il cambio account richiede la lettura dello storage locale di autenticazione di CodeBuddy CN e la chiamata ai servizi credenziali del sistema per decrittografare e ricriptografare. I dati vengono elaborati solo in locale.",
       "permission": "Ambito autorizzazioni: leggere il database di autenticazione CodeBuddy CN (state.vscdb), chiamare le capacita credenziali del sistema (Portachiavi macOS / DPAPI Windows / Secret Service Linux) per decrittografia e riscrittura.",
-      "network": "Ambito rete: laccesso OAuth e il rinnovo del token richiedono richieste a codebuddy.cn / copilot.tencent.com; le query quota chiamano le API di fatturazione. Nessuna chiave locale o credenziale viene caricata."
+      "network": "Accesso, rinnovo e verifica della quota inviano i token necessari a copilot.tencent.com o codebuddy.cn. L’accesso con codice QR usa anche WeChat. I file di accesso e le chiavi di sistema restano sul dispositivo."
     },
     "import": {
       "localDesc": "Importa i dati account dal client CodeBuddy CN locale o da un file JSON.",
@@ -8469,6 +8936,7 @@
     }
   },
   "workbuddyAi": {
+    "dailyReset": "Ripristino giornaliero · {{time}}",
     "search": "Cerca account WorkBuddy AI",
     "noAccounts": "Nessun account WorkBuddy AI",
     "addAccount": "Aggiungi un account WorkBuddy AI",
@@ -8538,7 +9006,7 @@
     "flowNotice": {
       "title": "Informazioni sulla gestione degli account WorkBuddy (clicca per espandere/comprimere)",
       "desc": "Il cambio account scrive il file di accesso locale secondo il layout più recente del client ufficiale WorkBuddy; l'importazione locale legge lo stesso file. I dati vengono elaborati solo in locale.",
-      "permission": "Ambito autorizzazioni: leggere e scrivere il file di accesso WorkBuddy (CodeBuddyExtension/Data/Public/auth/workbuddy-desktop.info) per importazione locale e cambio account; il vecchio state.vscdb non viene più letto né modificato.",
+      "permission": "Ambito autorizzazioni: leggere e scrivere il file di accesso WorkBuddy (workbuddy-desktop.info nella cartella auth dell’istanza, prima della migrazione in CodeBuddyExtension/Data/Public/auth) per importazione locale e cambio account; il vecchio state.vscdb non viene più letto né modificato.",
       "network": "L’accesso OAuth e il rinnovo del token contattano WorkBuddy. Il saldo e i dettagli dei crediti sono richiesti al servizio di fatturazione con il token dell’account. I file di accesso e le chiavi di sistema restano sul dispositivo. I test inviano il modello scelto e un messaggio al servizio di conversazione WorkBuddy e al relativo endpoint di sessione, quindi leggono la risposta."
     },
     "nickname": "Nickname​",
@@ -8717,39 +9185,19 @@
       "logUnknownUntil": "Limite rilevato nei log del client, ripristino {{time}}",
       "logHits": "{{count}} occorrenze nei log"
     },
-    "exposeToCodex": {
-      "title": "Si collega tramite il gateway Native Rust senza copiare il token WorkBuddy",
-      "textOnlyTitle": "Il precedente Native ACP supporta solo testo. Per leggere e scrivere file o eseguire comandi, usa il Ponte di strumenti Codex.",
-      "textOnlyAction": "Collega a Codex (solo testo)"
-    },
     "nativeCodex": {
-      "managedKeyRotation": "Questo Key è gestito dal ponte di strumenti nativi di WorkBuddy. Per cambiarlo, revoca la configurazione e creane una nuova.",
-      "nativeRequired": "Crea e attiva prima il servizio Native Rust nella pagina del servizio API. La modalità non verrà cambiata automaticamente.",
       "enterpriseUnsupported": "La prima versione non consente ancora di vincolare in modo rigoroso un tenant aziendale; sono supportate solo le origini WorkBuddy personali.",
-      "revokedFilesPreserved": "Il Key dedicato è stato revocato. I file di configurazione sono stati modificati o non possono essere rimossi in sicurezza. Tutti i file modificati e i dati delle sessioni sono stati conservati; controlla i file e riprova il ripristino.",
-      "notOwned": "La prova di proprietà della configurazione non corrisponde al Key dedicato. Nessun Key è stato modificato. Controlla l’indicatore di proprietà nella cartella della configurazione.",
-      "profileChanged": "Questa configurazione indipendente è stata modificata. Il programma non sovrascriverà le tue modifiche.",
-      "selectionChanged": "Il modello o il livello di ragionamento non è più disponibile. Ricarica il catalogo ed effettua una nuova selezione.",
-      "sourceUnavailable": "Questa origine WorkBuddy non è disponibile. Controlla lo stato di accesso. Non verranno provati altri account.",
-      "operationFailed": "Operazione non riuscita. Verifica che WorkBuddy CLI sia installato e che l’account sia valido, quindi ricarica il catalogo.",
-      "title": "WorkBuddy → Codex: ponte di strumenti nativi",
-      "scope": "Crea un Key locale dedicato a un’origine fissa e un CODEX_HOME indipendente. Codex esegue gli strumenti autonomamente; il token WorkBuddy non viene scritto nella configurazione di Codex e non vengono modificati né l’accesso predefinito né il Key principale del servizio API.",
-      "account": "Origine WorkBuddy",
-      "noSourceSelected": "Nessuna origine disponibile; puoi comunque gestire le configurazioni già create",
-      "model": "Modelli CLI attualmente disponibili",
-      "readCatalog": "Carica il catalogo aggiornato",
-      "effort": "Livello di ragionamento",
-      "metadataOnly": "Il caricamento del catalogo inizializza soltanto CLI e non invia prompt al modello. Il modello e il livello di ragionamento vengono verificati di nuovo prima della creazione; se l’origine non è valida, viene mostrato subito un errore, senza passare a un altro account. È supportato solo HTTP Responses; la ricerca web (web_search) è disattivata nella configurazione indipendente. Immagini, altri strumenti ospitati, compact e WebSocket non sono supportati.",
-      "refreshCatalog": "Ricarica il catalogo",
-      "managedProfile": "Configurazione indipendente creata",
-      "profileSource": "Origine: ",
-      "profileSourceMissing": "L’origine è stata eliminata; puoi comunque revocare il Key dedicato e ripristinare la configurazione indipendente.",
-      "profileSourceUnavailable": "L’origine non è attualmente disponibile; la revoca e il ripristino non richiedono l’accesso all’origine.",
-      "launchHelp": "Nel terminale, passa alla cartella del tuo progetto ed esegui il comando qui sotto. Solo questo avvio di Codex utilizzerà la configurazione.",
-      "retryRestore": "Riprova il ripristino (Key revocato)",
-      "restore": "Revoca il Key dedicato e ripristina questa configurazione",
-      "create": "Crea un Key dedicato e una configurazione indipendente",
-      "open": "Ponte di strumenti Codex"
+      "sourceUnavailable": "Questa origine WorkBuddy non è disponibile. Controlla lo stato di accesso. Non verranno provati altri account."
+    },
+    "sort": {
+      "activationFailed": "Impossibile salvare l’attivazione dell’ordinamento personalizzato.",
+      "orderFailed": "Impossibile salvare l’ordine degli account."
+    },
+    "recovery": {
+      "conflicts": "WorkBuddy ha mantenuto {{count}} modifiche più recenti. Il registro di ripristino si trova in {{path}}.",
+      "failed": "Ripristino della sessione WorkBuddy non riuscito. {{error}}",
+      "loginChanged": "L’accesso a WorkBuddy è cambiato. È stato mantenuto lo stato più recente. Riprova.",
+      "loginUnavailable": "Impossibile leggere i dati di accesso a WorkBuddy."
     }
   },
   "minimaxCode": {
@@ -9089,32 +9537,32 @@
     "lockedPlatform": "Piattaforma bloccata dall'istanza"
   },
   "twoFactorAuth": {
-    "pageTitle": "2FA Query [it]",
-    "pageDescNew": "Enter or paste a 2FA Base32 secret to instantly generate a token. The system automatically corrects and removes non-standard characters. [it]",
-    "panelQuery": "Workspace (Query Panel) [it]",
+    "pageTitle": "2FA",
+    "pageDescNew": "Le chiavi 2FA sono salvate solo su questo dispositivo. Fai un backup in caso di eliminazione dei dati, svuotamento della cache, sostituzione o perdita del dispositivo.",
+    "panelQuery": "Ottieni codice",
     "inputSecretPlaceholder": "Paste 2FA Secret here (e.g. JBSWY3DPEHPK3PXP) [it]",
     "inputRemarkPlaceholder": "[Optional] Set a remark name for this secret [it]",
-    "btnQuery": "Query [it]",
-    "btnSaveToFavorites": "Save to List [it]",
-    "refreshInSeconds": "Refresh in {{time}}s [it]",
-    "emptyQueryData": "No query data yet [it]",
+    "btnQuery": "Ottieni",
+    "btnSaveToFavorites": "Salva in elenco",
+    "refreshInSeconds": "Aggiornamento tra {{time}} s",
+    "emptyQueryData": "Nessun codice",
     "invalidSecretFormat": "Invalid secret format detected [it]",
-    "tabSaved": "★ Saved [it]",
-    "tabHistory": "Recent Queries [it]",
+    "tabSaved": "Salvati",
+    "tabHistory": "Ricerche recenti",
     "btnImport": "Import [it]",
     "btnExport": "Export [it]",
-    "btnClear": "Clear [it]",
+    "btnClear": "Svuota",
     "tableRemark": "Remark [it]",
-    "tableSecret": "Secret [it]",
+    "tableSecret": "Chiave segreta",
     "tableCode": "Code [it]",
     "tableAddedTime": "Added Time [it]",
     "tableQueryTime": "Query Time [it]",
     "tableActions": "Actions [it]",
-    "emptyHistory": "No query history [it]",
+    "emptyHistory": "Nessuna ricerca recente",
     "emptySaved": "No saved 2FA records yet [it]",
     "invalidSecretVal": "Invalid Secret [it]",
     "actionCopy": "Copy Code [it]",
-    "actionReload": "Reload into Query Data [it]",
+    "actionReload": "Carica nel campo di ricerca",
     "actionDelete": "Delete [it]",
     "confirmDeleteSavedTitle": "Delete Confirmation [it]",
     "confirmDeleteSavedMsg": "Are you sure you want to permanently delete \n{{secret}}\n? [it]",
@@ -9197,11 +9645,13 @@
     "migrationImageAlt": "Codice QR di migrazione {{current}} di {{total}}",
     "migrationInvalidRecord": "Alcuni record contengono chiavi segrete non valide. Controllali prima di esportare i codici QR di migrazione.",
     "migrationRecordTooLarge": "Un account contiene troppe informazioni per un codice QR di migrazione. Abbrevia il nome dell’account e riprova.",
-    "migrationUnsupportedParameters": "L’esportazione di migrazione supporta attualmente solo codici SHA1 a 6 cifre con un intervallo di 30 secondi; alcuni account usano parametri non supportati.",
+    "migrationSkipped": "Sono state ignorate {{count}} voci non valide o non supportate.",
+    "migrationUnsupportedParameters": "I codici QR di migrazione Google supportano 6 o 8 cifre, intervalli di 30 secondi e SHA1, SHA256 o SHA512. Per altre impostazioni usa JSON.",
     "migrationQrFailed": "Impossibile generare i codici QR di migrazione. Riprova.",
     "exportFailed": "Esportazione non riuscita. Controlla la posizione di salvataggio e riprova."
   },
   "logViewer": {
+    "previewTruncated": "Viene mostrato solo l’ultimo MiB del registro. Il file originale rimane intatto.",
     "fileLabel": "File di log",
     "levelLabel": "Livello",
     "noMatches": "Nessun log corrisponde al filtro corrente",
@@ -9228,7 +9678,9 @@
     "invalidCode": "Chiave non valida",
     "copyCode": "Copia codice",
     "copied": "Copiato",
-    "refreshIn": "{{time}} s"
+    "refreshIn": "{{time}} s",
+    "show": "Mostra account selezionato e codice",
+    "hide": "Nascondi account selezionato e codice"
   },
   "relay": {
     "pageTitle": "Relay esclusivo",
@@ -9260,6 +9712,13 @@
     "modelsEmpty": "Nessun elenco fisso di modelli è configurato da remoto. Dopo il salvataggio, Codex userà le capacità del servizio."
   },
   "apiKeyFun": {
+    "route": {
+      "label": "Percorso API",
+      "global": "Globale (consigliato)",
+      "mainland": "Cina continentale",
+      "limit": "Generazione di immagini e video non disponibile",
+      "custom": "Personalizzato"
+    },
     "eyebrow": "Intermediario",
     "title": "Relay APIKEY.FUN",
     "description": "Il relay partner ufficiale di Cockpit offre accesso API stabile, aperto e conveniente ai grandi modelli. Supporta modelli principali come Claude, ChatGPT, Grok, Gemini, Zhipu GLM, Kimi e DeepSeek ed è adatto a una configurazione unificata in Codex, Gemini CLI, Claude Code e altri strumenti di sviluppo. Registrandoti tramite il link esclusivo Cockpit, puoi ottenere uno sconto permanente fino al 5% sulle ricariche.",
@@ -9526,6 +9985,12 @@
     }
   },
   "claude": {
+    "loginIp": {
+      "check": "Verifica IP di uscita",
+      "recheck": "Verifica di nuovo",
+      "scope": "La verifica su claude.ai (Cloudflare) avviene solo al clic, senza inviare dati dell’account, cookie o credenziali. L’accesso potrebbe usare un IP di uscita diverso.",
+      "failed": "Impossibile verificare l’IP di uscita. Riprova o accedi direttamente."
+    },
     "officialCliLogin": {
       "tab": "Accesso a Claude Code",
       "description": "La CLI ufficiale di Claude Code apre il browser per accedere. Poi puoi controllare qui lo stato.",
@@ -9575,6 +10040,17 @@
       "executeInTerminal": "Esegui nel terminale",
       "startSuccess": "Claude avviato"
     },
+    "subscription": {
+      "label": "Abbonamento",
+      "active": "Attivo",
+      "ending": "Termina il {{date}}",
+      "ended": "Terminato",
+      "paused": "In pausa",
+      "paymentFailed": "Pagamento non riuscito",
+      "renews": "Si rinnova il {{date}}",
+      "until": "Fino al {{date}}",
+      "accessUntil": "Accesso fino al {{date}}"
+    },
     "quota": {
       "title": "Limite",
       "fiveHour": "Sessione attuale",
@@ -9583,6 +10059,8 @@
       "extra": "Uso extra",
       "empty": "Nessuna quota",
       "unsupported": "Non aggiornabile",
+      "sessionInvalid": "Accesso non valido",
+      "sessionInvalidHint": "Questo accesso non è più valido, quindi la quota mostrata non è aggiornata. Accedi di nuovo. Se non riesci, l’account potrebbe essere stato disattivato.",
       "updatedAt": "Aggiornato: {{time}}",
       "resetAt": "{{label}} reset: {{time}}",
       "refreshSuccess": "Quota aggiornata",
@@ -10086,6 +10564,7 @@
     "addBackup": "Aggiungi riserva",
     "backupEmpty": "Prima di attivare, scegli riserve dal gruppo attuale del servizio API.",
     "declarations": "Dichiarazioni di funzioni",
+    "chatWebSearch": "Se il gateway supporta la ricerca autonoma, imposta standalone_web_search = true in [features] nel file config.toml. Per disattivare la ricerca web, imposta web_search = \"disabled\" al livello principale.",
     "declarationHint": "Gli elementi non dichiarati ereditano le dichiarazioni per tutti i modelli, altrimenti sono sconosciuti. Gli account con funzionalità richieste sconosciute non fungono da riserva. Le dichiarazioni del modello esatto hanno priorità. Le dichiarazioni manuali non sono testate e non aggirano i limiti del protocollo.",
     "addDeclaration": "Aggiungi dichiarazione",
     "account": "Scegli account",
@@ -10116,6 +10595,8 @@
       "function": "Strumenti funzione",
       "custom": "Strumenti personalizzati",
       "namespace": "Spazi dei nomi",
+      "code_mode_only": "Ricerca e modalità codice",
+      "responses_tool_search": "Responses · Cerca strumenti",
       "tool_search_client": "Ricerca lato client",
       "tool_search": "Ricerca ospitata",
       "web_search": "Ricerca web",
@@ -10205,7 +10686,11 @@
       "7d": "Ultimi 7 giorni",
       "30d": "Ultimi 30 giorni",
       "month": "Questo mese",
-      "all": "Tutto il periodo"
+      "all": "Tutto il periodo",
+      "custom": "Intervallo personalizzato",
+      "customInterval": "Intervallo date",
+      "customFrom": "Data inizio",
+      "customTo": "Data fine"
     },
     "granularity": {
       "label": "Granularità",
@@ -10225,9 +10710,13 @@
       "workspaceLabel": "Area di lavoro",
       "allModels": "Tutti i modelli",
       "allWorkspaces": "Tutte le aree di lavoro",
-      "searchPlaceholder": "Cerca titolo, ID sessione, cartella, modello…"
+      "searchPlaceholder": "Cerca titolo, ID sessione, cartella, modello…",
+      "accountLabel": "Account",
+      "allAccounts": "Tutti gli account"
     },
     "dataDir": {
+      "keepDeleted": "Conserva consumi",
+      "clearDeleted": "Interrompere il salvataggio ed eliminare i consumi delle chat cancellate?",
       "label": "Cartella dati:",
       "customBadge": "Personalizzata",
       "choose": "Cambia cartella",
@@ -10243,7 +10732,7 @@
     },
     "rebuildConfirm": {
       "title": "Riscansione completa",
-      "message": "Svuotare la cache locale di Cockpit Tools e rileggere tutti i file delle sessioni Antigravity in sola lettura. Continuare?"
+      "message": "Ripetere la scansione di tutte le sessioni Antigravity in sola lettura? Se una cartella è illeggibile, i totali precedenti saranno conservati."
     },
     "status": {
       "scanning": "Scansione dei database delle sessioni Antigravity…",
@@ -10410,6 +10899,45 @@
         "weeklyRemaining": "Rimanente sett.",
         "resetAt": "Reset settimanale",
         "windowDrop": "Calo finestra"
+      },
+      "smart": {
+        "subtitle": "{{range}} · In base al calo della quota e all’uso locale, stima il costo API e i token Gemini 4 Neon equivalenti alla quota settimanale di un account Pro o Ultra.",
+        "tierCardTitle": "Equivalente settimanale {{tier}}",
+        "accountCountShort": "{{count}} account",
+        "carpoolBadge": "Pool condiviso",
+        "carpoolTag": "Famiglia / Condiviso",
+        "carpoolShort": "Condiviso",
+        "carpoolTooltip": "Rilevato pool condiviso (~{{pct}}% di calo senza attività locale). Capacità calibrata sulle ore locali intense.",
+        "weeklyApiValue": "Valore API settimanale (100%)",
+        "h5PoolInline": "Pool 5h {{usd}} · 5h/sett {{ratio}}×",
+        "pendingSample": "Raccolta campioni quota…",
+        "neonWeeklyTokens": "Token Gemini 4 Neon (100% sett.)",
+        "neonH5Inline": "5h {{h5}} · media {{rate}}/1M",
+        "neonRateOnly": "Tariffa media {{rate}}/1M",
+        "cacheBasis": "{{range}} · Riscontri nella cache {{pct}}%",
+        "remainingNeon": "Rimanenti stimati: {{tokens}} Neon",
+        "carpoolSectionTitle": "Pool Ultra condiviso · Uso di questo dispositivo",
+        "carpoolSectionHint": "Separa il consumo di questa macchina dal totale usato dal gruppo familiare",
+        "viewAccountUsage": "Vedi utilizzo",
+        "localWeeklyUsed": "Questo dispositivo (Settimana)",
+        "localH5Used": "Questo dispositivo (Finestra 5h)",
+        "poolTotalUsed": "Totale pool {{pct}}",
+        "weeklyResetLabel": "Reset settimanale: {{time}}",
+        "h5ResetLabel": "Reset 5h: {{time}}",
+        "local7dSummary": "Questo dispositivo 7gg: {{usd}} ({{tokens}})",
+        "modelTableTitle": "Capacità token equivalente ({{tier}})",
+        "showNeonOnly": "Solo Neon",
+        "showAllModels": "Tutti i modelli",
+        "accountsTitle": "Quota e uso locale per account",
+        "accountsHint": "{{total}} account · Clicca per filtrare le sessioni dell'account",
+        "colLocalQuota": "Questo dispositivo (Sett. / 5h)",
+        "colLocal7d": "Questo dispositivo (7gg)",
+        "colLocalWindow": "Questo dispositivo (Periodo)",
+        "range14d": "Ultimi 14 giorni",
+        "customStart": "Inizio",
+        "customEnd": "Fine",
+        "local7dTitle": "{{turns}} turni · {{tokens}}",
+        "inspectBtn": "Uso"
       }
     },
     "forecast": {
@@ -10738,6 +11266,26 @@
     }
   },
   "antigravity": {
+    "apiService": {
+      "entry": "Servizio API",
+      "title": "Servizio API Antigravity",
+      "description": "Usa il gateway nativo condiviso con una chiave separata. La chiave funziona solo con i modelli Antigravity ACP su questo computer. Usa un client compatibile con OpenAI Responses.",
+      "gatewayRequired": "Avvia prima il servizio API nativo condiviso. Questa finestra non avvia né riconfigura il gateway.",
+      "localhostRequired": "La chiave non è disponibile quando il gateway condiviso consente l’accesso dalla rete locale.",
+      "noModels": "Nessun modello Antigravity disponibile. Aggiungi un account Antigravity ACP al gateway condiviso e aggiorna i suoi modelli.",
+      "exampleModel": "Esempio di modello:",
+      "copyUrl": "Copia URL di base",
+      "copyKey": "Copia chiave Antigravity",
+      "copied": "Copiato.",
+      "copyFailed": "Impossibile copiare negli appunti.",
+      "failed": "Impossibile leggere o aggiornare le impostazioni del servizio API Antigravity.",
+      "openGateway": "Apri gateway condiviso",
+      "retry": "Riprova",
+      "create": "Crea chiave Antigravity",
+      "revoke": "Revoca chiave",
+      "confirmRevoke": "Conferma revoca",
+      "revokeNotice": "Le nuove richieste che usano questa chiave verranno rifiutate. Le altre chiavi del gateway non cambieranno."
+    },
     "ssh": {
       "description": "Quando cambi account Antigravity, sincronizza l’account con gli host SSH connessi selezionati.",
       "configured": "Host configurati: {{count}}",
@@ -10774,6 +11322,14 @@
         "interrupted": "La sincronizzazione con {{host}} è stata interrotta. Controlla la relativa finestra SSH.",
         "cancelled": "La sincronizzazione con {{host}} è stata annullata."
       }
+    },
+    "powertoolsSync": {
+      "title": "Sincronizzazione bidirezionale automatica con agy-powertools",
+      "description": "Sincronizza automaticamente gli account Antigravity idonei e l'accesso attivo tra Cockpit Tools e agy-powertools durante i cambi desktop e i controlli in background.",
+      "syncNow": "Sincronizza ora",
+      "pendingSwitch": "Sincronizzazione saltata perché Powertools sta eseguendo un cambio account.",
+      "syncedSummary": "Sincronizzazione completata: {{imported}} importati/aggiornati in Cockpit, {{exported}} sincronizzati in Powertools.",
+      "syncFailed": "Sincronizzazione non riuscita: {{error}}"
     },
     "proxy": {
       "followHint": "Usa il proxy globale dalle impostazioni; se disattivato viene usata la rete predefinita.",
@@ -10906,5 +11462,243 @@
       "startOrca": "Avvia Orca",
       "offlineCachedNotice": "Visualizzazione dell’ultima istantanea di utilizzo analizzata ({{time}})."
     }
+  },
+  "clientExtensions": {
+    "library": {
+      "title": "Libreria Cockpit",
+      "clientOnly": "Solo nei client",
+      "import": "Importa nella libreria",
+      "importZip": "Importa file ZIP",
+      "pending": "Sincronizzazione in attesa",
+      "remove": "Elimina dalla libreria",
+      "removeDescription": "Elimina {{name}} dalla libreria Cockpit. Le copie nei client verranno conservate.",
+      "removeFromClients": "Rimuovi dai client",
+      "save": "Salva nella libreria",
+      "saveOnly": "Dopo il salvataggio, scegli i client da sincronizzare."
+    },
+    "common": {
+      "builtin": "Integrato",
+      "confirmRemove": "Rimuovi",
+      "defaultInstance": "Predefinito",
+      "notDetected": "Non rilevato",
+      "remove": "Rimuovi",
+      "searchPlaceholder": "Cerca server o competenze",
+      "selectAllDetected": "Seleziona rilevati",
+      "sync": "Sincronizza",
+      "warningsTitle": "Avvisi",
+      "resetFilters": "Reimposta filtri",
+      "noMatchingTitle": "Nessun risultato"
+    },
+    "mcp": {
+      "addServer": "Aggiungi server",
+      "conflictHint": "Le destinazioni differiscono; scegli un’origine prima di sincronizzare.",
+      "errorCommandRequired": "Per il trasporto STDIO è necessario un comando.",
+      "errorKeyValueFormat": "Ogni riga deve essere nel formato KEY=VALUE.",
+      "errorServerIdRequired": "Inserisci un ID server.",
+      "errorUrlRequired": "Per il trasporto HTTP è necessario un URL.",
+      "fieldArgs": "Argomenti",
+      "fieldArgsPlaceholder": "Un argomento per riga",
+      "fieldCommand": "Comando",
+      "fieldCommandPlaceholder": "es. npx",
+      "fieldEnv": "Variabili d’ambiente",
+      "fieldEnvPlaceholder": "KEY=VALUE, una per riga",
+      "fieldHeaders": "Intestazioni HTTP",
+      "fieldHeadersPlaceholder": "Header=Value, una per riga",
+      "fieldServerId": "ID server",
+      "fieldServerIdPlaceholder": "es. context7",
+      "fieldTransport": "Trasporto",
+      "fieldUrl": "URL del server",
+      "fieldUrlPlaceholder": "https://esempio.it/mcp",
+      "pageTitle": "Server MCP",
+      "removeModalDesc": "Questo server MCP verrà rimosso dalle seguenti destinazioni.",
+      "removeModalTitle": "Rimuovi server MCP",
+      "runtimeBoundaryNote": "Le modifiche vengono scritte nella configurazione MCP di ogni client; i client in esecuzione potrebbero richiedere un riavvio.",
+      "syncTargets": "Destinazioni di sincronizzazione",
+      "serversTab": "Server",
+      "configSectionTitle": "Configurazione connessione",
+      "builtinUnavailableHint": "Installa prima Cockpit CLI per attivare il server MCP integrato."
+    },
+    "skills": {
+      "detailFilesLabel": "File",
+      "pageTitle": "Competenze",
+      "removeModalDesc": "Questa competenza verrà rimossa dalle seguenti destinazioni.",
+      "removeModalTitle": "Rimuovi competenza",
+      "sharedBoundaryNote": "Alcuni client condividono la stessa directory delle competenze; sincronizzarne una può influire sugli altri.",
+      "sharedGroupBadge": "Condiviso ({{count}})",
+      "sharedImpactHint": "Influisce anche su: {{targets}}",
+      "sourceTargetLabel": "Origine",
+      "viewDetail": "Visualizza",
+      "skillsTab": "Competenze"
+    },
+    "status": {
+      "disabled": "Disattivato",
+      "notInstalled": "Non installato",
+      "variantConflict": "Variabile"
+    },
+    "reload": {
+      "desktop": "App desktop",
+      "pending": "Ricaricamento…",
+      "mcpAccepted": "Richiesta di ricarica MCP accettata",
+      "skillsRefreshed": "Elenco delle competenze aggiornato",
+      "automatic": "Il client rileva le modifiche in base alle sue impostazioni. Se necessario, aggiorna o avvia una nuova chat.",
+      "nextStart": "Non connesso. Le modifiche verranno caricate al prossimo avvio o in una nuova chat.",
+      "manual": "Aggiorna il client o avvia una nuova chat. Se necessario, riavvia il client.",
+      "failed": "Ricaricamento non confermato. Riprova o riavvia il client.",
+      "retry": "Riprova"
+    },
+    "matrix": {
+      "pluginCache": "Cache dei plugin (sola lettura)",
+      "services": "Nome servizio",
+      "platforms": "Tutte le piattaforme",
+      "columns": "Colonne piattaforme",
+      "pin": "Fissa colonna",
+      "unpin": "Sblocca colonna",
+      "sidebarOrder": "Le colonne seguono la barra laterale. Cambiando pagina hanno la precedenza le colonne fissate.",
+      "different": "Differenze",
+      "unconfigured": "Da configurare",
+      "installed": "Installato",
+      "install": "Installa",
+      "addSkill": "Aggiungi skill",
+      "addEnable": "Aggiungi e attiva",
+      "enableTo": "Attiva in…",
+      "installTo": "Installa in…",
+      "saveEnable": "Salva e attiva",
+      "selected": "Selezionati · {{count}}",
+      "platformCount": "Piattaforme · {{count}}",
+      "ratio": "Istanze · {{state}} / totale",
+      "pickSource": "Scegli origine",
+      "replace": "Le configurazioni o le skill verranno sostituite in {{count}} posizioni.",
+      "applied": "Già attivo o installato nelle posizioni selezionate.",
+      "cwd": "Cartella di lavoro",
+      "hideValues": "Nascondi valori",
+      "showValues": "Mostra valori",
+      "paste": "Incolla JSON",
+      "badJson": "Incolla il JSON di un server con comando o URL.",
+      "local": "File locali",
+      "market": "Catalogo",
+      "repos": "Archivi",
+      "folder": "Scegli cartella",
+      "repoHint": "Inserisci un repository GitHub nel formato owner/repo.",
+      "localHint": "Scegli una cartella con SKILL.md o uno ZIP con una skill. I file vengono copiati nella raccolta locale e gli originali restano al loro posto.",
+      "onlineHint": "La ricerca invia la query a skills.sh. La consultazione e l’importazione di archivi pubblici contattano GitHub.",
+      "pauseNote": "Alla disattivazione Cockpit salva una copia locale e rimuove la voce dal client. La riattivazione la ripristina.",
+      "libraryNote": "Le impostazioni e le credenziali sono salvate in locale. I servizi vengono aggiunti o attivati preservando le configurazioni esistenti.",
+      "syncNote": "La sincronizzazione scrive comandi, argomenti e credenziali delle variabili di ambiente o delle intestazioni. Potrebbe essere necessario riavviare il client.",
+      "diffFilter": "Diff."
+    }
+  },
+  "accountGuide": {
+    "status": {
+      "new": "Da iniziare",
+      "started": "In corso",
+      "skipped": "Saltata",
+      "complete": "Completata"
+    },
+    "methods": {
+      "standard": "Inizia con l’autorizzazione nel browser. Incolla un token o JSON se disponibile. Importa in locale una sessione aperta o un backup.",
+      "codex": "Per Codex scegli l’accesso ufficiale o il browser. Usa la scheda per token, JSON o chiave API oppure importa una sessione locale.",
+      "kiro": "Per Kiro autorizza il tuo account personale o usa IAM Identity Center per l’organizzazione. Puoi anche importare token, JSON o sessioni locali.",
+      "devin": "Per Devin incolla il codice dopo l’autorizzazione nel browser. Puoi anche usare chiave, email e password o importazione locale.",
+      "key": "Autorizza o scegli la scheda della chiave API. Puoi importare anche dal client o da un file.",
+      "desktop": "Accedi a Claude Desktop, configura un gateway o importa un backup JSON.",
+      "cli": "Importa una sessione locale di Claude Code, segui le istruzioni o usa una chiave API o JSON.",
+      "login": "Segui i passaggi di accesso e torna qui dopo l’autorizzazione.",
+      "token": "Autorizza o incolla un token o JSON. Se disponibile, usa l’importazione locale.",
+      "link": "Seleziona e conferma l’account di origine. Se l’elenco è vuoto, aggiungilo nella piattaforma di origine e torna qui."
+    },
+    "actions": {
+      "switch": "Premi il pulsante evidenziato per cambiare. Il client può avviarsi o riavviarsi in base a piattaforma e impostazioni.",
+      "choose": "Premi il pulsante evidenziato e conferma destinazione e avvio. Il client potrebbe riavviarsi.",
+      "launch": "Premi Avvia, scegli il client per questo account e conferma.",
+      "cli": "Premi Avvia, scegli la cartella di lavoro ed esegui Claude CLI nel terminale.",
+      "linked": "Controlla l’account predefinito o modifica il collegamento nella riga. Riavvia se richiesto.",
+      "picker": "Apri il selettore di Gemini e cambia account nel client."
+    },
+    "title": "Primi passi",
+    "add": "Aggiungi account",
+    "link": "Collega account",
+    "method": "Scegli come accedere",
+    "added": "Account aggiunto",
+    "current": "Account già attivo",
+    "use": "Usa questo account",
+    "complete": "Guida completata",
+    "auto": "Mostra la guida al primo uso di ogni piattaforma",
+    "start": "Avvia",
+    "resume": "Riprendi",
+    "repeat": "Rivedi",
+    "skip": "Salta",
+    "later": "Più tardi",
+    "finish": "Termina guida",
+    "showAction": "Vedi comandi",
+    "manual": "Scegli la piattaforma e segui i passaggi evidenziati per aggiungere un account e cambiare o avviare il client. Se hai già un account puoi vedere solo i comandi.",
+    "replayHint": "Rivedi la guida dal punto interrogativo accanto al più. Puoi avviarla qui anche con l’avvio automatico disattivato.",
+    "addHint": "Premi il più per aprire la finestra di aggiunta.",
+    "linkHint": "Premi il più nella riga della piattaforma di origine.",
+    "saved": "Torna all’elenco per vedere il nuovo account e i comandi.",
+    "currentHint": "Questo account è già attivo. Non occorre cambiarlo.",
+    "hidden": "Account non visibile. Controlla ricerca, filtri e gruppi o aggiorna l’elenco.",
+    "disabled": "Verifica il suggerimento del pulsante e lo stato dell’account."
+  },
+  "remoteEnv": {
+    "localLabel": "Ambiente locale",
+    "localShort": "Locale",
+    "localSub": "Gestisci account locali desktop e CLI",
+    "currentRemotePrefix": "SSH remoto (IT)",
+    "switchTooltip": "Cambia ambiente (Locale / Server SSH remoti)",
+    "environmentMenuTitle": "Cambia ambiente",
+    "manageServers": "Gestisci server SSH...",
+    "manageShort": "Gestisci host",
+    "returnToLocal": "Torna a locale",
+    "bannerTitle": "Ambiente SSH remoto",
+    "unmanagedDetected": "Account remoto non gestito rilevato: {{label}}",
+    "remoteActiveLabel": "Account remoto attivo: {{label}}",
+    "filterAll": "Tutti gli account",
+    "filterBound": "Associati a questo host",
+    "importing": "Importazione...",
+    "importRemoteAccount": "Importa nel pool condiviso",
+    "importedSuccess": "Account remoto importato: {{label}}",
+    "probing": "Verifica...",
+    "probeNow": "Verifica remoto",
+    "usedByLocal": "Attualmente attivo in locale",
+    "usedByRemote": "Attualmente attivo sull’host SSH {{name}}",
+    "unbindHostTooltip": "Rimuovi associazione da questo host SSH",
+    "bindHostTooltip": "Associa a questo host SSH per filtrare",
+    "boundBadge": "Associato",
+    "bindAction": "Associa host",
+    "switchSuccess": "Remoto {{env}} passato a {{label}}",
+    "switchRemoteAction": "Cambia account sull’host SSH remoto",
+    "modalTitle": "Server SSH remoti",
+    "modalSubtitle": "Gestisci ambienti SSH isolati per cambiare Codex, Claude Code e Antigravity senza modificare lo stato locale.",
+    "savedServers": "Server SSH configurati",
+    "newServer": "Nuovo",
+    "emptyList": "Nessun server SSH configurato. Compila il modulo o importa da ~/.ssh/config.",
+    "currentlyActive": "Attivo",
+    "enterEnv": "Accedi",
+    "testing": "Test in corso...",
+    "testConn": "Verifica",
+    "connectionOk": "Connesso",
+    "saved": "Server SSH salvato",
+    "deleted": "Server SSH eliminato",
+    "noSshConfigHosts": "Nessuna voce Host trovata in ~/.ssh/config",
+    "editServer": "Modifica server SSH",
+    "addServer": "Aggiungi server SSH",
+    "scanSshConfig": "Scansiona ~/.ssh/config",
+    "fieldName": "Nome visualizzato",
+    "fieldMode": "Modalità di connessione",
+    "modeSshConfig": "Usa Host da ~/.ssh/config (consigliato, ProxyJump)",
+    "modeDirect": "Diretta (Host / Porta / Utente + Agente o chiave privata)",
+    "fieldHostAlias": "Alias Host SSH Config",
+    "fieldConfigFile": "Percorso SSH Config personalizzato (opzionale)",
+    "fieldHost": "Indirizzo host",
+    "fieldPort": "Porta TCP",
+    "fieldUsername": "Nome utente",
+    "fieldAuth": "Autenticazione",
+    "authAgent": "Agente SSH / Chiavi predefinite",
+    "authPrivateKey": "File chiave privata",
+    "fieldKeyPath": "Percorso chiave privata",
+    "fieldCodexHome": "Directory remota Codex",
+    "fieldClaudeHome": "Directory remota Claude Code",
+    "fieldAntigravityHome": "Directory remota Antigravity",
+    "targetChanged": "L’ambiente di destinazione è cambiato. Seleziona di nuovo l’account nell’ambiente attuale."
   }
 }

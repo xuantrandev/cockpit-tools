@@ -1,3 +1,4 @@
+import { getSnapshotPlanBadge } from '../../presentation/platformPlanBadge';
 import { useCallback, useRef, useState, type ReactNode } from 'react';
 import { createPortal } from 'react-dom';
 import {
@@ -110,12 +111,12 @@ export function OrcaModals({
         isSwitch ? modal.binding.boundAccountId : undefined,
       )
     : [];
-  const matches = accounts.filter((account) => {
-    const query = search.trim().toLowerCase();
-    return [formatAccountLabel(account, gatewayName, maskAccountText), account.planBadge].some(
-      (value) => value?.toLowerCase().includes(query),
-    );
-  });
+  const query = search.trim().toLowerCase();
+  const matches = accounts.filter((account) =>
+    !query || formatAccountLabel(account, gatewayName, maskAccountText).toLowerCase().includes(query)
+    || account.planBadge?.toLowerCase().includes(query)
+    || (!account.isApiService && getSnapshotPlanBadge(driver, account.id, account.planBadge, t).label.toLowerCase().includes(query)),
+  );
   const selected = accounts.some((account) => account.id === selectedId);
   const disabled = busy || pathSaving;
 
@@ -256,7 +257,7 @@ export function OrcaModals({
                   {onNavigate && (
                     <button
                       type="button"
-                      className="btn btn-secondary btn-sm orca-inline-link-btn"
+                      data-guide-methods={(isAdd && !matches.length) || undefined} className="btn btn-secondary btn-sm orca-inline-link-btn"
                       disabled={disabled}
                       onClick={() => {
                         onClose();
@@ -283,7 +284,7 @@ export function OrcaModals({
                       <button
                         key={account.id}
                         type="button"
-                        aria-pressed={isSelected}
+                        data-guide-methods={isAdd || undefined} aria-pressed={isSelected}
                         disabled={disabled}
                         className={`orca-picker-option${isSelected ? ' is-selected' : ''}`}
                         onClick={() => {

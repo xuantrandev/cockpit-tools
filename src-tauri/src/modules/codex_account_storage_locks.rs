@@ -10,77 +10,12 @@ pub(crate) fn client_instance_id_for_profile_dir(base_dir: &Path) -> String {
         .to_string()
 }
 
-/// 旧版数据目录（~/Library/Application Support/com.antigravity.cockpit-tools/）
-fn get_old_codex_data_dir() -> PathBuf {
-    dirs::data_local_dir()
-        .unwrap_or_else(|| dirs::home_dir().expect("无法获取用户目录"))
-        .join("com.antigravity.cockpit-tools")
-}
-
-/// 将旧目录中的 codex 数据迁移到新目录（一次性，迁移成功后删除旧文件）
-fn migrate_codex_data_if_needed(new_data_dir: &PathBuf) {
-    use crate::modules::data_paths;
-    if data_paths::environment_data_dir().is_none()
-        && !matches!(data_paths::active_custom_data_dir(), Ok(None))
-    {
-        return;
-    }
-    let old_dir = get_old_codex_data_dir();
-    if !old_dir.exists() {
-        return;
-    }
-
-    // 迁移 codex_accounts/ 目录
-    let old_accounts_dir = old_dir.join("codex_accounts");
-    let new_accounts_dir = new_data_dir.join("codex_accounts");
-    if old_accounts_dir.exists() && old_accounts_dir.is_dir() {
-        if let Ok(entries) = fs::read_dir(&old_accounts_dir) {
-            for entry in entries.flatten() {
-                let old_path = entry.path();
-                if !old_path.is_file() {
-                    continue;
-                }
-                if let Some(fname) = old_path.file_name() {
-                    let new_path = new_accounts_dir.join(fname);
-                    if new_path.exists() {
-                        // 新目录已有同名文件，跳过（不覆盖）
-                        continue;
-                    }
-                    match fs::copy(&old_path, &new_path) {
-                        Ok(_) => {
-                            logger::log_info(&format!(
-                                "[Codex Migration] 账号文件迁移成功: {:?}",
-                                fname
-                            ));
-                            let _ = fs::remove_file(&old_path);
-                        }
-                        Err(e) => {
-                            logger::log_warn(&format!(
-                                "[Codex Migration] 账号文件迁移失败: {:?}, error={}",
-                                fname, e
-                            ));
-                        }
-                    }
-                }
-            }
-            // 如果旧目录已空，尝试删除它
-            if fs::read_dir(&old_accounts_dir)
-                .map(|mut d| d.next().is_none())
-                .unwrap_or(false)
-            {
-                let _ = fs::remove_dir(&old_accounts_dir);
-            }
-        }
-    }
-}
-
 /// 获取我们的多账号存储路径（使用公共数据目录入口 ~/.cockpit_tools/，兼容旧目录）
 fn get_accounts_storage_path() -> PathBuf {
     let data_dir = account::get_data_dir().unwrap_or_else(|_| {
         crate::modules::data_paths::fallback_data_dir()
     });
     fs::create_dir_all(&data_dir).ok();
-    migrate_codex_data_if_needed(&data_dir);
     data_dir.join("codex_accounts.json")
 }
 
@@ -469,6 +404,23 @@ pub(crate) fn try_acquire_profile_mutation_lease(
     profile_dir: &Path,
     reason: &str,
 ) -> Result<CodexProfileMutationLease, String> {
+    match try_profile_lease(profile_dir, reason)? {
+        ProfileLeaseAttempt::Acquired(lease) => Ok(lease),
+        ProfileLeaseAttempt::Busy(path) => Err(profile_busy_message(&path)),
+    }
+}
+
+// Background catalog updates can yield to a live writer. User operations
+// still fail immediately and report the owner through the wrapper above.
+pub(super) enum ProfileLeaseAttempt {
+    Acquired(CodexProfileMutationLease),
+    Busy(PathBuf),
+}
+
+pub(super) fn try_profile_lease(
+    profile_dir: &Path,
+    reason: &str,
+) -> Result<ProfileLeaseAttempt, String> {
     let path = prepare_codex_profile_lock_directory(codex_profile_mutation_lock_path(profile_dir))?;
 
     for _ in 0..2 {
@@ -489,23 +441,24 @@ pub(crate) fn try_acquire_profile_mutation_lease(
                         error
                     ));
                 }
-                return Ok(CodexProfileMutationLease { path });
+                return Ok(ProfileLeaseAttempt::Acquired(CodexProfileMutationLease { path }));
             }
             Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {
-                if codex_profile_mutation_lock_is_stale(&path) {
+                if reclaim_stale_profile_lock(&path)? {
                     logger::log_warn(&format!(
                         "清理失效 Codex profile 写入锁: profile_dir={}, lock_path={}, reason={}",
                         profile_dir.display(),
                         path.display(),
                         reason
                     ));
-                    let _ = fs::remove_dir_all(&path);
                     continue;
                 }
-                return Err(format!(
-                    "另一个 Cockpit Tools 环境正在操作同一个 Codex profile，请等待该操作完成后重试: profile_dir={}",
-                    profile_dir.display()
+                logger::log_warn(&format!(
+                    "[CodexProfile] lease busy: same_process={}, age_secs={:?}",
+                    lock_owner_pid(&path) == Some(std::process::id()),
+                    codex_token_refresh_file_lock_age(&path).map(|age| age.as_secs()),
                 ));
+                return Ok(ProfileLeaseAttempt::Busy(path));
             }
             Err(error) => {
                 return Err(format_io_error("创建 Codex profile 写入锁", &path, &error));
@@ -513,10 +466,26 @@ pub(crate) fn try_acquire_profile_mutation_lease(
         }
     }
 
-    Err(format!(
-        "另一个 Cockpit Tools 环境正在操作同一个 Codex profile，请稍后重试: profile_dir={}",
-        profile_dir.display()
-    ))
+    Ok(ProfileLeaseAttempt::Busy(path))
+}
+
+fn profile_busy_message(path: &Path) -> String {
+    let locale = crate::modules::config::get_user_config().language;
+    let tr = |key: &str| crate::modules::i18n::translate(&locale, key, &[]);
+    let message = tr("codex.switchAuth.profileBusy");
+    // A stale or partial owner file must never supply arbitrary UI text.
+    let Ok(owner) = fs::read_to_string(path.join("owner")) else { return message };
+    let Some(pid) = owner.lines().next().and_then(|s| s.strip_prefix("pid="))
+        .and_then(|s| s.parse::<u32>().ok()) else { return message };
+    let action = match owner.lines().rev().find_map(|line| line.strip_prefix("reason=")) {
+        Some("instance-start") => "instances.launchDialog.title",
+        Some("instance-switch" | "oauth-account-switch" | "api-key-oauth-bind") => "common.shared.switchAccount",
+        Some("catalog-upgrade" | "api-model-rules" | "acp-context-window") => "codex.modelProviders.fields.modelCatalog",
+        Some("api-service-activate" | "api-service-disable" | "api-profile-maintenance"
+            | "api-profile-websocket-sync" | "api-port-sync") => "codex.localAccess.title",
+        _ => return format!("{message} (PID {pid})"),
+    };
+    format!("{message} ({} · PID {pid})", tr(action))
 }
 
 fn lock_owner_pid(path: &Path) -> Option<u32> {
@@ -534,11 +503,81 @@ fn codex_profile_mutation_lock_owner_pid(path: &Path) -> Option<u32> {
     lock_owner_pid(path)
 }
 
+// Two contenders can both observe a dead PID. Recheck under a short
+// non-blocking file lock before removing the directory so the second
+// contender cannot delete the new owner's lease.
+fn reclaim_stale_profile_lock(path: &Path) -> Result<bool, String> {
+    if !codex_profile_mutation_lock_is_stale(path) {
+        return Ok(false);
+    }
+    let guard_path = path.with_extension("reclaim");
+    let guard = fs::OpenOptions::new().create(true).truncate(false).write(true)
+        .open(&guard_path).map_err(|e| format_io_error("open profile lock", &guard_path, &e))?;
+    match guard.try_lock() {
+        Ok(()) => {}
+        Err(std::fs::TryLockError::WouldBlock) => return Ok(false),
+        Err(std::fs::TryLockError::Error(e)) => return Err(format_io_error("lock profile", &guard_path, &e)),
+    }
+    if !codex_profile_mutation_lock_is_stale(path) {
+        return Ok(false);
+    }
+    fs::remove_dir_all(path).map_err(|e| format_io_error("remove stale profile lock", path, &e))?;
+    Ok(true)
+}
+
+#[cfg(any(test, target_os = "windows", target_os = "macos"))]
+fn profile_pid_reused(owner: &str, started: u64) -> bool {
+    owner.lines().rev().find_map(|line| line.strip_prefix("created_at="))
+        .and_then(|text| text.parse::<u64>().ok())
+        .is_some_and(|created| created > 0 && started > created)
+}
+
 fn codex_profile_mutation_lock_is_stale(path: &Path) -> bool {
     match codex_profile_mutation_lock_owner_pid(path) {
+        Some(0) => true,
+        #[cfg(target_os = "windows")]
+        Some(pid) => {
+            let pid = sysinfo::Pid::from_u32(pid);
+            let mut system = sysinfo::System::new();
+            system.refresh_processes_specifics(
+                sysinfo::ProcessesToUpdate::Some(&[pid]), true,
+                sysinfo::ProcessRefreshKind::nothing(),
+            );
+            let Some(process) = system.process(pid) else { return true };
+            fs::read_to_string(path.join("owner")).is_ok_and(|owner| {
+                profile_pid_reused(&owner, process.start_time())
+            })
+        }
+        #[cfg(target_os = "macos")]
+        Some(pid) => {
+            // PID reuse after a crash or reboot is common. Query just the BSD
+            // process record, without spawning ps or enumerating user processes.
+            let Ok(pid) = i32::try_from(pid) else { return false };
+            let mut info = std::mem::MaybeUninit::<libc::proc_bsdinfo>::uninit();
+            let size = std::mem::size_of::<libc::proc_bsdinfo>() as i32;
+            // SAFETY: PROC_PIDTBSDINFO writes one proc_bsdinfo. Read it only
+            // after the kernel confirms that it filled the entire buffer.
+            let n = unsafe {
+                libc::proc_pidinfo(pid, libc::PROC_PIDTBSDINFO, 0, info.as_mut_ptr().cast(), size)
+            };
+            if n != size {
+                return n <= 0 && std::io::Error::last_os_error().raw_os_error() == Some(libc::ESRCH);
+            }
+            // SAFETY: the full-size record was initialized by proc_pidinfo above.
+            let info = unsafe { info.assume_init() };
+            info.pbi_status == libc::SZOMB || fs::read_to_string(path.join("owner"))
+                .is_ok_and(|owner| profile_pid_reused(&owner, info.pbi_start_tvsec))
+        }
+        #[cfg(not(any(target_os = "windows", target_os = "macos")))]
         Some(pid) => !crate::modules::process::is_pid_running(pid),
         None => codex_token_refresh_file_lock_is_stale(path),
     }
+}
+
+/// A read-only background probe must yield to a switch even in this process.
+pub(crate) fn profile_mutation_in_progress(profile_dir: &Path) -> bool {
+    let path = codex_profile_mutation_lock_path(profile_dir);
+    path.try_exists().unwrap_or(true) && !codex_profile_mutation_lock_is_stale(&path)
 }
 
 pub(crate) fn profile_mutation_lease_held_by_other_process(profile_dir: &Path) -> bool {
@@ -547,7 +586,6 @@ pub(crate) fn profile_mutation_lease_held_by_other_process(profile_dir: &Path) -
         return false;
     }
     if codex_profile_mutation_lock_is_stale(&path) {
-        let _ = fs::remove_dir_all(&path);
         return false;
     }
     let owner_pid = codex_profile_mutation_lock_owner_pid(&path);
@@ -716,4 +754,35 @@ fn sync_identity_from_tokens(account: &mut CodexAccount) {
                 .or_else(|| account.organization_id.clone()),
         );
     }
+}
+
+#[test]
+fn regression_profile_lock_reuse_preserves_live_owner() {
+    assert!(profile_pid_reused("created_at=120", 121));
+    assert!(!profile_pid_reused("created_at=120", 120));
+    assert!(!profile_pid_reused("pid=123", 121));
+    let tmp = tempfile::tempdir().unwrap();
+    let path = tmp.path().join("profile.lock");
+    fs::create_dir(&path).unwrap();
+    fs::write(path.join("owner"), "pid=0").unwrap();
+    assert!(reclaim_stale_profile_lock(&path).unwrap());
+    fs::create_dir(&path).unwrap();
+    fs::write(path.join("owner"), format!("pid={}", std::process::id())).unwrap();
+    assert!(!reclaim_stale_profile_lock(&path).unwrap());
+    assert!(path.exists());
+}
+
+#[cfg(all(test, target_os = "macos"))]
+#[test]
+fn mac_profile_lease_reclaims_only_previous_pid_generation() {
+    let tmp = tempfile::tempdir().unwrap();
+    let path = tmp.path().join("profile.lock");
+    fs::create_dir(&path).unwrap();
+    let owner = path.join("owner");
+    let pid = std::process::id();
+    fs::write(&owner, format!("pid={pid}\ncreated_at={}\n", now_timestamp())).unwrap();
+    assert!(!reclaim_stale_profile_lock(&path).unwrap());
+    fs::write(&owner, format!("pid={pid}\ncreated_at=1000000000\n")).unwrap();
+    assert!(reclaim_stale_profile_lock(&path).unwrap());
+    assert!(!path.exists());
 }

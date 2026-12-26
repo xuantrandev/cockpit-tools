@@ -23,14 +23,168 @@
   background: transparent; /* 背景由 body 处理 */
 }
 
-.app-container-windows .drag-region {
-  /* Windows 使用原生标题栏；隐藏 WebView 拖拽层，避免其截获滚动到顶部的控件点击。 */
-  display: none;
+.app-container-windows {
+  --windows-titlebar-height: 34px;
+}
+
+/* The custom Windows titlebar takes the top 34px; keep the classic rail padding
+   below it while still leaving a 6px gap for the brand block. */
+.app-container-windows.app-container-side-nav-classic {
+  --side-nav-classic-top-padding: 40px;
+}
+
+.app-container-windows > .main-wrapper {
+  margin-block-start: var(--windows-titlebar-height);
+  height: calc(100vh - var(--windows-titlebar-height));
+  padding-top: 12px;
 }
 
 .app-container-windows .side-nav,
 .app-container-windows .side-nav-classic-handle {
   -webkit-app-region: no-drag;
+}
+
+.app-container-windows .side-nav.side-nav-classic {
+  --side-nav-classic-top-padding-scaled: max(
+    38px,
+    calc(var(--side-nav-classic-top-padding) * var(--side-nav-classic-adaptive-scale))
+  );
+}
+
+.app-container-windows .side-nav:not(.side-nav-classic) {
+  top: calc(50% + var(--windows-titlebar-height) / 2);
+  max-height: calc(100dvh - 96px - var(--windows-titlebar-height));
+}
+
+.windows-window-titlebar {
+  position: fixed;
+  inset: 0 0 auto;
+  z-index: 13050;
+  height: var(--windows-titlebar-height, 34px);
+  display: flex;
+  align-items: stretch;
+  direction: ltr;
+  background: linear-gradient(
+    180deg,
+    color-mix(in srgb, var(--primary) 8%, transparent) 0%,
+    transparent 100%
+  );
+  pointer-events: none;
+}
+
+.windows-window-titlebar::before {
+  content: '';
+  position: absolute;
+  inset: 0 0 auto;
+  height: 1px;
+  background: linear-gradient(
+    90deg,
+    transparent 4%,
+    color-mix(in srgb, var(--primary) 55%, transparent) 24%,
+    color-mix(in srgb, var(--accent) 55%, transparent) 76%,
+    transparent 96%
+  );
+  opacity: 0.7;
+  pointer-events: none;
+}
+
+html[data-theme-color="oled"] .windows-window-titlebar {
+  background: transparent;
+}
+
+html[data-theme-color="oled"] .windows-window-titlebar::before,
+html[data-reduced-motion="true"] .windows-window-titlebar::before {
+  opacity: 0;
+}
+
+.windows-window-drag {
+  flex: 1;
+  min-width: 0;
+  user-select: none;
+  -webkit-app-region: drag;
+  pointer-events: auto;
+}
+
+.windows-window-controls {
+  display: flex;
+  align-items: stretch;
+  flex: 0 0 auto;
+  -webkit-app-region: no-drag;
+  pointer-events: auto;
+}
+
+.windows-window-control {
+  position: relative;
+  appearance: none;
+  display: grid;
+  place-items: center;
+  width: 46px;
+  height: 100%;
+  border: 0;
+  border-radius: 0;
+  background: transparent;
+  color: var(--text-secondary);
+  font: inherit;
+  cursor: pointer;
+  -webkit-app-region: no-drag;
+  transition: background-color 140ms ease, color 140ms ease;
+}
+
+.windows-window-control::after {
+  content: '';
+  position: absolute;
+  inset: auto 10px 0;
+  height: 2px;
+  border-radius: 2px 2px 0 0;
+  background: var(--primary);
+  transform: scaleX(0);
+  opacity: 0;
+  transition: transform 160ms cubic-bezier(0.22, 1, 0.36, 1), opacity 140ms ease;
+}
+
+.windows-window-control svg {
+  transition: transform 120ms ease;
+}
+
+.windows-window-control:hover:not(:disabled) {
+  background: color-mix(in srgb, var(--primary) 14%, var(--bg-hover));
+  color: var(--text-primary);
+}
+
+.windows-window-control:hover:not(:disabled)::after {
+  transform: scaleX(1);
+  opacity: 0.9;
+}
+
+.windows-window-control:active:not(:disabled) svg {
+  transform: scale(0.9);
+}
+
+.windows-window-control-close::after {
+  background: color-mix(in srgb, var(--danger) 90%, #ffffff);
+}
+
+.windows-window-control-close:hover:not(:disabled) {
+  background: color-mix(in srgb, var(--danger) 85%, #b91c1c);
+  color: #ffffff;
+}
+
+.windows-window-control:focus-visible {
+  outline: 2px solid var(--primary);
+  outline-offset: -3px;
+}
+
+.windows-window-control:disabled {
+  opacity: 0.5;
+  cursor: default;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .windows-window-control,
+  .windows-window-control::after,
+  .windows-window-control svg {
+    transition: none;
+  }
 }
 
 .app-container-linux {
@@ -103,6 +257,8 @@
   --side-nav-classic-handle-width: 18px;
   --side-nav-classic-handle-height: 30px;
   --side-nav-classic-main-gap: 24px;
+  --side-nav-classic-transition-duration: 220ms;
+  --side-nav-classic-transition-easing: cubic-bezier(0.22, 1, 0.36, 1);
 }
 
 /* SideNav - 左侧悬浮胶囊 */
@@ -496,7 +652,7 @@
   --side-nav-classic-nav-items-gap-scaled: calc(4px * var(--side-nav-classic-adaptive-scale));
   --side-nav-classic-nav-items-padding-inline-scaled: calc(6px * var(--side-nav-classic-adaptive-scale));
   --side-nav-classic-nav-items-padding-top-scaled: calc(4px * var(--side-nav-classic-adaptive-scale));
-  --side-nav-classic-nav-item-height-scaled: calc(42px * var(--side-nav-classic-adaptive-scale));
+  --side-nav-classic-nav-item-height-scaled: calc(38px * var(--side-nav-classic-adaptive-scale));
   --side-nav-classic-nav-item-gap-scaled: calc(10px * var(--side-nav-classic-adaptive-scale));
   --side-nav-classic-nav-item-padding-inline-scaled: calc(12px * var(--side-nav-classic-adaptive-scale));
   --side-nav-classic-nav-item-radius-scaled: calc(10px * var(--side-nav-classic-adaptive-scale));
@@ -510,6 +666,26 @@
   --side-nav-classic-sub-item-icon-size-scaled: calc(16px * var(--side-nav-classic-adaptive-scale));
   --side-nav-classic-sub-item-text-size-scaled: calc(13px * var(--side-nav-classic-adaptive-scale));
   --side-nav-classic-collapsed-item-width-scaled: calc(44px * var(--side-nav-classic-adaptive-scale));
+  --side-nav-classic-collapsed-rail-padding-inline-scaled: calc(
+    (
+      var(--side-nav-classic-width-collapsed)
+      - var(--side-nav-classic-shell-padding-x-scaled) * 2
+      - var(--side-nav-classic-collapsed-item-width-scaled)
+    ) / 2
+  );
+  --side-nav-classic-collapsed-item-padding-inline-scaled: calc(
+    (
+      var(--side-nav-classic-collapsed-item-width-scaled)
+      - 20px * var(--side-nav-classic-adaptive-scale)
+    ) / 2
+  );
+  --side-nav-classic-collapsed-brand-padding-inline-scaled: calc(
+    (
+      var(--side-nav-classic-width-collapsed)
+      - var(--side-nav-classic-shell-padding-x-scaled) * 2
+      - var(--side-nav-classic-logo-size-scaled)
+    ) / 2
+  );
   width: var(--side-nav-classic-width-expanded);
   min-height: 100vh;
   max-height: 100vh;
@@ -523,6 +699,10 @@
   inset-inline-start: 0;
   height: 100vh;
   overflow: hidden;
+  contain: layout style;
+  transition:
+    width var(--side-nav-classic-transition-duration) var(--side-nav-classic-transition-easing),
+    padding var(--side-nav-classic-transition-duration) var(--side-nav-classic-transition-easing);
   background: transparent;
   backdrop-filter: none;
   -webkit-backdrop-filter: none;
@@ -542,6 +722,7 @@
   transform: none;
   justify-content: stretch;
   padding: 0 var(--side-nav-classic-update-padding-inline-scaled);
+  transition: padding var(--side-nav-classic-transition-duration) var(--side-nav-classic-transition-easing);
   pointer-events: auto;
   z-index: auto;
 }
@@ -561,6 +742,9 @@
   margin: var(--side-nav-classic-brand-margin-top-scaled) var(--side-nav-classic-brand-margin-inline-scaled) 0;
   border-bottom: 1px solid var(--border-light);
   min-height: var(--side-nav-classic-brand-height-scaled);
+  transition:
+    padding var(--side-nav-classic-transition-duration) var(--side-nav-classic-transition-easing),
+    margin var(--side-nav-classic-transition-duration) var(--side-nav-classic-transition-easing);
 }
 
 .side-nav-brand-main {
@@ -569,6 +753,7 @@
   gap: var(--side-nav-classic-brand-gap-scaled);
   min-width: 0;
   flex: 1 1 auto;
+  transition: gap var(--side-nav-classic-transition-duration) var(--side-nav-classic-transition-easing);
 }
 
 .side-nav.side-nav-classic .brand-logo {
@@ -592,9 +777,11 @@
 .side-nav.side-nav-classic .nav-items {
   flex: 1 1 auto;
   min-height: 0;
+  align-items: stretch;
   gap: var(--side-nav-classic-nav-items-gap-scaled);
   justify-content: flex-start;
   padding: var(--side-nav-classic-nav-items-padding-top-scaled) var(--side-nav-classic-nav-items-padding-inline-scaled) 0;
+  transition: padding var(--side-nav-classic-transition-duration) var(--side-nav-classic-transition-easing);
   overflow-y: auto;
   overflow-x: hidden;
 }
@@ -611,7 +798,13 @@
   gap: var(--side-nav-classic-nav-item-gap-scaled);
   padding: 0 var(--side-nav-classic-nav-item-padding-inline-scaled);
   border-radius: var(--side-nav-classic-nav-item-radius-scaled);
-  transition: background-color 0.2s ease, color 0.2s ease, box-shadow 0.2s ease;
+  transition:
+    width var(--side-nav-classic-transition-duration) var(--side-nav-classic-transition-easing),
+    padding var(--side-nav-classic-transition-duration) var(--side-nav-classic-transition-easing),
+    gap var(--side-nav-classic-transition-duration) var(--side-nav-classic-transition-easing),
+    background-color 0.2s ease,
+    color 0.2s ease,
+    box-shadow 0.2s ease;
 }
 
 .side-nav.side-nav-classic .nav-item > svg,
@@ -637,12 +830,19 @@
 .side-nav.side-nav-classic .nav-item-text {
   display: inline-flex;
   align-items: center;
+  flex: 1 1 0;
   min-width: 0;
   font-size: var(--side-nav-classic-nav-item-text-size-scaled);
   font-weight: 500;
+  text-align: start;
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
+  opacity: 1;
+  transform: translateX(0);
+  transition:
+    opacity 160ms ease 40ms,
+    transform 180ms var(--side-nav-classic-transition-easing);
 }
 
 .nav-bottom-actions {
@@ -655,6 +855,25 @@
   padding: var(--side-nav-classic-bottom-padding-top-scaled) var(--side-nav-classic-nav-items-padding-inline-scaled) 0;
   margin-top: auto;
   border-top: 1px solid var(--border-light);
+  transition: padding var(--side-nav-classic-transition-duration) var(--side-nav-classic-transition-easing);
+}
+
+.side-nav.side-nav-classic:not(.side-nav-classic-collapsed) .nav-bottom-actions {
+  --side-nav-classic-nav-item-height-scaled: calc(36px * var(--side-nav-classic-adaptive-scale));
+  --side-nav-classic-nav-item-text-size-scaled: calc(13px * var(--side-nav-classic-adaptive-scale));
+  --side-nav-classic-nav-item-gap-scaled: calc(5px * var(--side-nav-classic-adaptive-scale));
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  flex-shrink: 0;
+}
+
+.side-nav.side-nav-classic:not(.side-nav-classic-collapsed) .nav-bottom-actions .nav-item {
+  min-width: 0;
+  padding-inline: 6px 2px;
+}
+
+.side-nav.side-nav-classic .nav-bottom-actions .nav-item-text {
+  display: block;
 }
 
 .nav-group {
@@ -762,13 +981,45 @@
   overflow-y: auto;
 }
 
+@keyframes main-wrapper-collapse-glide {
+  from {
+    transform: translateX(calc((var(--side-nav-classic-width-expanded) - var(--side-nav-classic-width-collapsed)) * var(--side-nav-classic-dir, 1)));
+  }
+  to {
+    transform: translateX(0);
+  }
+}
+
+@keyframes main-wrapper-expand-glide {
+  from {
+    transform: translateX(calc((var(--side-nav-classic-width-collapsed) - var(--side-nav-classic-width-expanded)) * var(--side-nav-classic-dir, 1)));
+  }
+  to {
+    transform: translateX(0);
+  }
+}
+
 .app-container-side-nav-classic .main-wrapper {
   margin-inline-start: calc(var(--side-nav-classic-width-expanded) + var(--side-nav-classic-main-gap));
 }
 
+[dir="rtl"] .app-container-side-nav-classic .main-wrapper {
+  --side-nav-classic-dir: -1;
+}
+
+.app-container-side-nav-classic .main-wrapper.is-collapsing {
+  animation: main-wrapper-collapse-glide var(--side-nav-classic-transition-duration) var(--side-nav-classic-transition-easing);
+  will-change: transform;
+}
+
+.app-container-side-nav-classic .main-wrapper.is-expanding {
+  animation: main-wrapper-expand-glide var(--side-nav-classic-transition-duration) var(--side-nav-classic-transition-easing);
+  will-change: transform;
+}
+
 .side-nav.side-nav-classic.side-nav-classic-collapsed {
   width: var(--side-nav-classic-width-collapsed);
-  align-items: center;
+  align-items: stretch;
   padding: var(--side-nav-classic-top-padding-scaled) var(--side-nav-classic-shell-padding-x-scaled) var(--side-nav-classic-shell-padding-bottom-scaled);
 }
 
@@ -777,15 +1028,16 @@
 }
 
 .side-nav.side-nav-classic.side-nav-classic-collapsed .nav-brand {
-  justify-content: center;
+  justify-content: flex-start;
   align-items: center;
-  padding: 0 0 var(--side-nav-classic-brand-padding-bottom-scaled);
+  padding: 0 var(--side-nav-classic-collapsed-brand-padding-inline-scaled) var(--side-nav-classic-brand-padding-bottom-scaled);
   margin: var(--side-nav-classic-brand-margin-top-scaled) 0 0;
   width: 100%;
 }
 
 .side-nav.side-nav-classic.side-nav-classic-collapsed .side-nav-brand-main {
-  flex: 0 0 auto;
+  flex: 1 1 auto;
+  gap: 0;
 }
 
 .side-nav.side-nav-classic.side-nav-classic-collapsed .side-nav-brand-title {
@@ -793,20 +1045,29 @@
 }
 
 .side-nav.side-nav-classic.side-nav-classic-collapsed .nav-items {
-  align-items: center;
-  padding: var(--side-nav-classic-nav-items-padding-top-scaled) 0 0;
+  align-items: stretch;
+  padding: var(--side-nav-classic-nav-items-padding-top-scaled) var(--side-nav-classic-collapsed-rail-padding-inline-scaled) 0;
 }
 
 .side-nav.side-nav-classic.side-nav-classic-collapsed .nav-item {
-  width: var(--side-nav-classic-collapsed-item-width-scaled);
+  width: 100%;
   gap: 0;
-  padding: 0;
-  justify-content: center;
+  padding: 0 var(--side-nav-classic-collapsed-item-padding-inline-scaled);
+  justify-content: flex-start;
+}
+
+.side-nav.side-nav-classic.side-nav-classic-collapsed .nav-item-text {
+  opacity: 0;
+  transform: translateX(-6px);
+  pointer-events: none;
+  transition:
+    opacity 100ms ease,
+    transform 130ms ease;
 }
 
 .side-nav.side-nav-classic.side-nav-classic-collapsed .nav-bottom-actions {
-  align-items: center;
-  padding: var(--side-nav-classic-bottom-padding-top-scaled) 0 0;
+  align-items: stretch;
+  padding: var(--side-nav-classic-bottom-padding-top-scaled) var(--side-nav-classic-collapsed-rail-padding-inline-scaled) 0;
 }
 
 .side-nav-classic-handle {
@@ -832,14 +1093,51 @@
   z-index: 1001;
   box-shadow: 0 10px 20px rgba(15, 23, 42, 0.14);
   /* 使用 transform 替代 left 的过度动画，开启 GPU 硬件加速避免 Reflow */
-  transition: transform 0.25s cubic-bezier(0.16, 1, 0.3, 1), top 0.25s cubic-bezier(0.16, 1, 0.3, 1), background 0.2s ease, color 0.2s ease, box-shadow 0.2s ease;
+  transition:
+    transform var(--side-nav-classic-transition-duration, 240ms) var(--side-nav-classic-transition-easing, cubic-bezier(0.22, 1, 0.36, 1)),
+    top var(--side-nav-classic-transition-duration, 240ms) var(--side-nav-classic-transition-easing, cubic-bezier(0.22, 1, 0.36, 1)),
+    background 0.2s ease,
+    color 0.2s ease,
+    box-shadow 0.2s ease;
   padding: 0 0 0 calc(1px * var(--side-nav-classic-adaptive-scale, 1));
+}
+
+.side-nav-classic-handle svg {
+  transition: transform 180ms var(--side-nav-classic-transition-easing, cubic-bezier(0.22, 1, 0.36, 1));
 }
 
 .side-nav-classic-handle:hover {
   color: var(--text-primary);
   background: var(--bg-hover);
   box-shadow: 0 12px 26px rgba(15, 23, 42, 0.2);
+}
+
+.side-nav-classic-handle:hover svg {
+  transform: scale(1.08);
+}
+
+.side-nav-classic-handle:active svg {
+  transform: scale(0.92);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .side-nav.side-nav-classic,
+  .side-nav.side-nav-classic .side-nav-update-entry,
+  .side-nav.side-nav-classic .nav-brand,
+  .side-nav.side-nav-classic .side-nav-brand-main,
+  .side-nav.side-nav-classic .nav-items,
+  .side-nav.side-nav-classic .nav-item,
+  .side-nav.side-nav-classic .nav-item-text,
+  .side-nav.side-nav-classic .nav-bottom-actions,
+  .side-nav-classic-handle,
+  .side-nav-classic-handle svg {
+    transition: none;
+  }
+
+  .app-container-side-nav-classic .main-wrapper.is-collapsing,
+  .app-container-side-nav-classic .main-wrapper.is-expanding {
+    animation: none;
+  }
 }
 
 [data-theme="dark"] .side-nav.side-nav-classic,

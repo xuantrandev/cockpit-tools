@@ -6,8 +6,8 @@ use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::collections::HashMap;
 use std::fs;
-use std::io::{ErrorKind, Write};
-use std::net::{TcpListener, TcpStream};
+use std::io::ErrorKind;
+use std::net::TcpListener;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
@@ -246,17 +246,15 @@ fn hydrate_oauth_state_if_missing() {
     }
 }
 
-fn set_oauth_state(state: Option<OAuthState>) {
-    {
-        let mut guard = OAUTH_STATE.lock().unwrap();
-        *guard = state.clone();
+fn install_oauth_state(state: OAuthState, proxy: Option<PendingOAuthProxy>) -> Result<(), String> {
+    let mut guard = OAUTH_STATE.lock().unwrap();
+    if guard.is_some() {
+        return Err("PROXY_OAUTH_SESSION_ACTIVE".into());
     }
-    persist_state_to_disk(state.as_ref());
-    if state.is_none() {
-        if let Ok(mut pending) = OAUTH_PROXY.lock() {
-            pending.take();
-        }
-    }
+    *OAUTH_PROXY.lock().map_err(|_| "PROXY_OAUTH_UNAVAILABLE")? = proxy;
+    *guard = Some(state);
+    persist_state_to_disk(guard.as_ref());
+    Ok(())
 }
 
 fn active_proxy(login_id: &str) -> Result<(String, String, String), String> {
@@ -657,7 +655,7 @@ pub async fn start_device_auth(
         exchange_redirect_uri: Some(DEVICE_EXCHANGE_REDIRECT_URI.to_string()),
         proxy_required: false,
     };
-    set_oauth_state(Some(state));
+    install_oauth_state(state, None)?;
     tokio::spawn(poll_device_token(
         login_id.clone(),
         device_auth_id,
@@ -671,14 +669,6 @@ pub async fn start_device_auth(
         verification_url: DEVICE_VERIFICATION_URL.to_string(),
         poll_interval_seconds,
     })
-}
-
-fn notify_cancel(port: u16) {
-    if let Ok(mut stream) = TcpStream::connect(("127.0.0.1", port)) {
-        let _ = stream
-            .write_all(b"GET /cancel HTTP/1.1\r\nHost: 127.0.0.1\r\nConnection: close\r\n\r\n");
-        let _ = stream.flush();
-    }
 }
 
 fn decode_query_component(value: &str) -> String {
@@ -868,6 +858,36 @@ fn is_callback_navigation(url: &Url, callback_port: u16) -> bool {
         && url.path() == "/auth/callback"
 }
 
+pub(crate) fn browser_proxy_supported() -> bool {
+    #[cfg(target_os = "macos")]
+    {
+        objc2::available!(macos = 14.0)
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        true
+    }
+}
+
+#[cfg(test)]
+#[tokio::test]
+async fn oauth_embedded_proxy_checks_the_native_os_and_keeps_the_exchange_on_the_same_exit() {
+    #[cfg(target_os = "macos")]
+    {
+        let version = sysinfo::System::os_version().unwrap();
+        let major = version.split('.').next().unwrap().parse::<u32>().unwrap();
+        assert_eq!(browser_proxy_supported(), major >= 14);
+    }
+    #[cfg(not(target_os = "macos"))]
+    assert!(browser_proxy_supported());
+    for url in ["http://127.0.0.1:3128", "socks5://127.0.0.1:1080"] {
+        let route = prepare_proxy("fixture".into(), url.into()).await.unwrap();
+        assert_eq!(route.browser_url, route.request_url);
+        assert_eq!(Url::parse(&route.browser_url).unwrap(), Url::parse(url).unwrap());
+        assert!(route.tunnel.is_none());
+    }
+}
+
 pub fn open_incognito_oauth_window(app: &AppHandle, auth_url: &str) -> Result<(), String> {
     hydrate_oauth_state_if_missing();
     let parsed = Url::parse(auth_url.trim())
@@ -886,7 +906,7 @@ pub fn open_incognito_oauth_window(app: &AppHandle, auth_url: &str) -> Result<()
     }
 
     let browser_proxy = if pending.proxy_required {
-        if cfg!(target_os = "macos") {
+        if !browser_proxy_supported() {
             return Err("PROXY_OAUTH_BROWSER_UNSUPPORTED".into());
         }
         let (_, browser_url, _) = active_proxy(&pending.login_id)?;
@@ -1458,27 +1478,54 @@ fn to_start_response(
     }
 }
 
-fn clear_oauth_state_if_matches(expected_state: &str, expected_login_id: &str) {
-    let should_clear = {
-        let oauth_state = OAUTH_STATE.lock().unwrap();
-        oauth_state
-            .as_ref()
-            .is_some_and(|s| s.state == expected_state && s.login_id == expected_login_id)
-    };
-    if should_clear {
-        set_oauth_state(None);
+fn take_matching_login(
+    pending: &mut Option<OAuthState>,
+    login_id: Option<&str>,
+    state: Option<&str>,
+) -> Result<Option<OAuthState>, String> {
+    let Some(current) = pending.as_ref() else { return Ok(None) };
+    if login_id.is_some_and(|id| id != current.login_id)
+        || state.is_some_and(|value| value != current.state)
+    {
+        return Err("OAuth loginId 不匹配".into());
     }
+    Ok(pending.take())
+}
+
+// Compare, remove and persist under the same lock as installation and callback handling.
+// The listener checks its own login every 100 ms. Sending /cancel by port could hit
+// a different login that has already rebound that port.
+fn remove_oauth_state(login_id: Option<&str>, state: Option<&str>) -> Result<bool, String> {
+    let mut guard = OAUTH_STATE.lock().unwrap();
+    if take_matching_login(&mut guard, login_id, state)?.is_none() {
+        return Ok(false);
+    }
+    persist_state_to_disk(None);
+    let lease = OAUTH_PROXY.lock().map_err(|_| "PROXY_OAUTH_UNAVAILABLE")?.take();
+    drop(guard);
+    drop(lease);
+    Ok(true)
+}
+
+fn clear_oauth_state_if_matches(expected_state: &str, expected_login_id: &str) {
+    let _ = remove_oauth_state(Some(expected_login_id), Some(expected_state));
 }
 
 fn clear_oauth_state_for_login_id(expected_login_id: &str) {
-    let should_clear = OAUTH_STATE
-        .lock()
-        .unwrap()
-        .as_ref()
-        .is_some_and(|state| state.login_id == expected_login_id);
-    if should_clear {
-        set_oauth_state(None);
-    }
+    let _ = remove_oauth_state(Some(expected_login_id), None);
+}
+
+#[test]
+fn stale_login_cleanup_preserves_new_callback() {
+    let mut pending: Option<OAuthState> = serde_json::from_value(serde_json::json!({
+        "login_id":"new", "auth_url":"url", "redirect_uri":"uri", "code_verifier":"test",
+        "state":"new_state", "port":1455, "expires_at":100, "code":"new_code"
+    })).unwrap();
+    assert!(take_matching_login(&mut pending, Some("old"), None).is_err());
+    assert!(take_matching_login(&mut pending, Some("new"), Some("old_state")).is_err());
+    let login = take_matching_login(&mut pending, Some("new"), None).unwrap().unwrap();
+    assert_eq!(login.code.as_deref(), Some("new_code"));
+    assert!(take_matching_login(&mut pending, None, None).unwrap().is_none());
 }
 
 pub async fn start_oauth_login(
@@ -1510,9 +1557,9 @@ pub async fn start_oauth_login(
     let proxy_use = requested_proxy
         .as_deref()
         .map(|value| oauth_proxy_use(proxy_source.unwrap_or("explicit"), value));
-    if requested_proxy.is_some() && cfg!(target_os = "macos") {
-        // The current macOS build lacks Tauri's macos-proxy feature. Using its
-        // WebView would silently bypass the selected route.
+    if requested_proxy.is_some() && !browser_proxy_supported() {
+        // Never prepare a direct login when the selected route cannot be
+        // applied to the embedded browser.
         return Err("PROXY_OAUTH_BROWSER_UNSUPPORTED".into());
     }
     hydrate_oauth_state_if_missing();
@@ -1540,12 +1587,15 @@ pub async fn start_oauth_login(
                 {
                     return Err("PROXY_OAUTH_SESSION_ACTIVE".into());
                 }
-                ensure_callback_listener_for_state(&app_handle, state);
+                // Listener recovery may clean up an expired login under OAUTH_STATE.
+                let state = state.clone();
+                drop(oauth_state);
+                ensure_callback_listener_for_state(&app_handle, &state);
                 logger::log_info(&format!(
                     "Codex OAuth 复用进行中的登录会话: login_id={}, port={}, redirect_uri={}",
                     state.login_id, state.port, state.redirect_uri
                 ));
-                return Ok(to_start_response(state, proxy_use));
+                return Ok(to_start_response(&state, proxy_use));
             }
         }
     }
@@ -1588,8 +1638,7 @@ pub async fn start_oauth_login(
         proxy_required: prepared_proxy.is_some(),
     };
 
-    *OAUTH_PROXY.lock().map_err(|_| "PROXY_OAUTH_UNAVAILABLE")? = prepared_proxy;
-    set_oauth_state(Some(oauth_state));
+    install_oauth_state(oauth_state, prepared_proxy)?;
 
     tokio::spawn(start_callback_server(
         server,
@@ -2050,7 +2099,7 @@ pub async fn complete_oauth_login(login_id: &str) -> Result<CodexOAuthCompletion
         }),
     );
 
-    set_oauth_state(None);
+    clear_oauth_state_for_login_id(login_id);
 
     logger::log_info(&format!(
         "Codex OAuth 完成并清理状态: attempt_id={}, login_id={}, duration_ms={}",
@@ -2064,42 +2113,9 @@ pub async fn complete_oauth_login(login_id: &str) -> Result<CodexOAuthCompletion
     })
 }
 
-pub fn cancel_oauth_flow_for(login_id: Option<&str>) -> Result<(), String> {
+pub fn cancel_oauth_flow_for(login_id: Option<&str>) -> Result<bool, String> {
     hydrate_oauth_state_if_missing();
-    let port = {
-        let oauth_state = OAUTH_STATE.lock().unwrap();
-        let Some(current) = oauth_state.as_ref() else {
-            logger::log_info("Codex OAuth 取消请求已忽略：当前无活动流程");
-            return Ok(());
-        };
-        logger::log_info(&format!(
-            "Codex OAuth 收到取消请求: current_login_id={}, current_port={}",
-            current.login_id, current.port,
-        ));
-
-        if let Some(login_id) = login_id {
-            if current.login_id != login_id {
-                logger::log_warn(&format!(
-                    "Codex OAuth 取消失败，loginId 不匹配: requested={}, current={}",
-                    login_id, current.login_id
-                ));
-                return Err("OAuth loginId 不匹配".to_string());
-            }
-        }
-
-        let port = current.port;
-        port
-    };
-    set_oauth_state(None);
-
-    if port > 0 {
-        notify_cancel(port);
-    }
-    logger::log_info(&format!(
-        "Codex OAuth 流程已取消: login_id={}",
-        login_id.unwrap_or("<none>")
-    ));
-    Ok(())
+    remove_oauth_state(login_id, None)
 }
 
 pub fn submit_callback_url(login_id: &str, callback_url: &str) -> Result<(), String> {

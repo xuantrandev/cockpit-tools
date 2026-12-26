@@ -1,3 +1,6 @@
+import { CodexConfigMaintenance } from './codex/CodexConfigMaintenance';
+import { CodexWslCommand } from "./codex/CodexWslCommand";
+import type { CodexServiceModelScope } from "../utils/codexModelRoutingValue";
 import { AccountOverviewToolbar } from './AccountOverviewToolbar';
 import { ResponsiveDisclosure } from './ResponsiveDisclosure';
 import { isLaunchPathApp, readInvalidWorkbuddyPath, readMissingLaunchPathApp } from '../utils/appLaunchPath';
@@ -48,6 +51,7 @@ import {
   buildCodexProviderGatewayBindId,
   CodexInstanceApiRoute,
   CodexInstanceModelRouting,
+  type CodexRoutingCatalog,
   InstanceInitMode,
   InstanceLaunchMode,
   InstanceProfile,
@@ -80,7 +84,7 @@ import {
   eligibleCodexModelRoutingAccounts,
   createCodexModelSourceResolver,
   shortCodexRouteAccountLabel,
-  syncExperimentalModelsWithRouting,
+  projectRoutingCatalog,
   toggleRouteModelInRoutes,
 } from "./codex/CodexModelRoutingFields";
 import type { InstanceStoreState } from "../stores/createInstanceStore";
@@ -103,6 +107,7 @@ import type { CodexAppSpeed } from "../types/codex";
 import { getCodexExperimentalModelErrorMessage } from "../utils/codexExperimentalModel";
 import { isCodexInstanceAccountConflict } from "../utils/codexInstanceLaunchConflict";
 import { presentWindowsOperationError } from "../utils/windowsOperationDialog";
+import { isMainWindowContentVisible, subscribeMainWindowContentVisibility } from "../utils/mainWindowContentVisibility";
 
 type MessageState = { text: string; tone?: "error" };
 type AccountLike = {
@@ -193,6 +198,7 @@ type InlineAccountSelectProps<TAccount extends AccountLike> =
 interface InstancesManagerProps<TAccount extends AccountLike> {
   instanceStore: InstanceStoreState;
   accounts: TAccount[];
+  serviceModelScope?: CodexServiceModelScope;
   fetchAccounts: () => Promise<void>;
   renderAccountQuotaPreview: (account: TAccount) => ReactNode;
   renderAccountBadge?: (account: TAccount) => ReactNode;
@@ -629,6 +635,7 @@ const resolveFloatingCardPlatformId = (
 export function InstancesManager<TAccount extends AccountLike>({
   instanceStore,
   accounts,
+  serviceModelScope,
   fetchAccounts,
   renderAccountQuotaPreview,
   renderAccountBadge,
@@ -674,6 +681,7 @@ export function InstancesManager<TAccount extends AccountLike>({
   const [fileCorruptedError, setFileCorruptedError] =
     useState<FileCorruptedError | null>(null);
   const [refreshing, setRefreshing] = useState(false);
+  const periodicRefreshInFlight = useRef(false);
   const [openInlineMenuId, setOpenInlineMenuId] = useState<string | null>(null);
   const [runningNoticeInstance, setRunningNoticeInstance] =
     useState<InstanceProfile | null>(null);
@@ -704,6 +712,8 @@ export function InstancesManager<TAccount extends AccountLike>({
   const [formModelRoutes, setFormModelRoutes] = useState<
     CodexInstanceApiRoute[]
   >([]);
+  const [formMixedCatalog, setFormMixedCatalog] = useState<CodexRoutingCatalog>();
+  const [maintenanceRevision, setMaintenanceRevision] = useState(0);
   const [formCodexQuickConfig, setFormCodexQuickConfig] =
     useState<CodexQuickConfig | null>(null);
   const [
@@ -715,6 +725,10 @@ export function InstancesManager<TAccount extends AccountLike>({
   >([]);
   const [formExperimentalDefaultModelId, setFormExperimentalDefaultModelId] =
     useState<string | null>(null);
+  const formPicker = useMemo(() => projectRoutingCatalog(
+    { models: formExperimentalModels, defaultModelId: formExperimentalDefaultModelId },
+    formMixedCatalog, formModelRoutes, accounts, formModelRoutingEnabled,
+  ), [formExperimentalModels, formExperimentalDefaultModelId, formMixedCatalog, formModelRoutes, accounts, formModelRoutingEnabled]);
   const [formExperimentalModelsError, setFormExperimentalModelsError] =
     useState<string | null>(null);
   const [formCodexQuickConfigLoading, setFormCodexQuickConfigLoading] =
@@ -763,18 +777,6 @@ export function InstancesManager<TAccount extends AccountLike>({
   const modelRoutingProviderAccounts = useMemo(
     () => (isCodexApp ? eligibleCodexModelRoutingAccounts(accounts) : []),
     [accounts, isCodexApp],
-  );
-  const resolveFormModelSource = useMemo(
-    () =>
-      createCodexModelSourceResolver(
-        formModelRoutes,
-        accounts,
-        t,
-        getAccountDisplayText
-          ? (account) => getAccountDisplayText(account as TAccount)
-          : undefined,
-      ),
-    [accounts, formModelRoutes, getAccountDisplayText, t],
   );
   const formAvailableChannels = useMemo(() => {
     if (!isCodexApp || !formModelRoutingEnabled) return [];
@@ -905,6 +907,23 @@ export function InstancesManager<TAccount extends AccountLike>({
     },
     [accounts, isApiServiceBindId, parseProviderGatewayBindAccountId],
   );
+  const resolveFormModelSource = useMemo(
+    () =>
+      createCodexModelSourceResolver(
+        formModelRoutes,
+        accounts,
+        t,
+        {
+          routingEnabled: formModelRoutingEnabled,
+          directAccount: resolveBoundAccount(formBindAccountId).account,
+          serviceModelScope: formBindAccountId === CODEX_API_SERVICE_BIND_ID ? serviceModelScope ?? { accountIds: [] } : undefined,
+          getAccountDisplayText: getAccountDisplayText
+            ? (account) => getAccountDisplayText(account as TAccount)
+            : undefined,
+        },
+      ),
+    [accounts, formBindAccountId, formModelRoutes, formModelRoutingEnabled, getAccountDisplayText, resolveBoundAccount, serviceModelScope, t],
+  );
   const filterAccountsForLaunchMode = useCallback(
     (source: TAccount[], launchMode: InstanceLaunchMode) =>
       isAccountAllowedForLaunchMode
@@ -967,21 +986,34 @@ export function InstancesManager<TAccount extends AccountLike>({
   }, [fetchDefaults, fetchInstances, fetchAccounts]);
 
   useEffect(() => {
-    let inFlight = false;
-    const timer = window.setInterval(() => {
-      if (document.visibilityState === "hidden") return;
-      if (openInlineMenuId || showModal) return;
-      if (inFlight) return;
-      inFlight = true;
-      Promise.all([refreshInstances(), fetchAccounts()])
-        .catch(() => {
-          // ignore periodic refresh errors; manual refresh still exposes errors
-        })
-        .finally(() => {
-          inFlight = false;
-        });
-    }, INSTANCE_AUTO_REFRESH_INTERVAL_MS);
-    return () => window.clearInterval(timer);
+    if (openInlineMenuId || showModal) return;
+
+    let timer: number | undefined;
+    const refresh = () => {
+      if (timer === undefined || !isMainWindowContentVisible() || periodicRefreshInFlight.current) return;
+      periodicRefreshInFlight.current = true;
+      // Both reads must settle before the next poll, even if one fails.
+      void Promise.allSettled([refreshInstances(), fetchAccounts()]).then(() => {
+        periodicRefreshInFlight.current = false;
+      });
+    };
+    const clearTimer = () => {
+      window.clearInterval(timer);
+      timer = undefined;
+    };
+    const syncPolling = () => {
+      if (isMainWindowContentVisible()) {
+        timer ??= window.setInterval(refresh, INSTANCE_AUTO_REFRESH_INTERVAL_MS);
+      } else {
+        clearTimer();
+      }
+    };
+    const unsubscribe = subscribeMainWindowContentVisibility(syncPolling);
+    syncPolling();
+    return () => {
+      clearTimer();
+      unsubscribe();
+    };
   }, [fetchAccounts, openInlineMenuId, refreshInstances, showModal]);
 
   useEffect(() => {
@@ -1092,6 +1124,7 @@ export function InstancesManager<TAccount extends AccountLike>({
     setFormBindAccountId("");
     setFormModelRoutingEnabled(false);
     setFormModelRoutes([]);
+    setFormMixedCatalog(undefined);
     setFormCodexQuickConfig(null);
     setFormExperimentalModelCatalogEnabled(false);
     setFormExperimentalModels([]);
@@ -1169,6 +1202,7 @@ export function InstancesManager<TAccount extends AccountLike>({
     setFormAppSpeed(instance.appSpeed ?? "standard");
     setFormBindAccountId(instance.bindAccountId || "");
     setFormModelRoutingEnabled(Boolean(instance.modelRouting?.enabled));
+    setFormMixedCatalog(instance.modelRouting?.catalog);
     setFormModelRoutes(
       instance.modelRouting?.routes?.map((route) => ({ ...route })) ?? [],
     );
@@ -1367,7 +1401,7 @@ export function InstancesManager<TAccount extends AccountLike>({
       isCodexApp &&
       formExperimentalModelCatalogEnabled &&
       formExperimentalModelsError &&
-      formExperimentalModels.length > 0
+      formPicker.models.length > 0
     ) {
       setFormError(formExperimentalModelsError);
       setFormErrorTick((prev) => prev + 1);
@@ -1375,9 +1409,6 @@ export function InstancesManager<TAccount extends AccountLike>({
     }
 
     let nextModelRouting: CodexInstanceModelRouting | null = null;
-    let nextExperimentalModels = formExperimentalModels;
-    let nextExperimentalModelCatalogEnabled =
-      formExperimentalModelCatalogEnabled;
     let routingEnabledForSave = formModelRoutingEnabled;
     if (isCodexApp && formModelRoutingEnabled) {
       if (
@@ -1415,83 +1446,77 @@ export function InstancesManager<TAccount extends AccountLike>({
         routingEnabledForSave = false;
       }
       if (routingEnabledForSave) {
-      // 仍然启用路由时才校验路由配置；绑定账号不支持路由时只保存关闭状态。
-      if (formModelRoutes.length === 0) {
-        setFormError(
-          t("instances.form.modelRouting.routeRequired"),
-        );
-        setFormErrorTick((prev) => prev + 1);
-        return;
-      }
+        // 仍然启用路由时才校验路由配置；绑定账号不支持路由时只保存关闭状态。
+        if (formModelRoutes.length === 0) {
+          setFormError(
+            t("instances.form.modelRouting.routeRequired"),
+          );
+          setFormErrorTick((prev) => prev + 1);
+          return;
+        }
 
-      const namespaces = new Set<string>();
-      const normalizedRoutes: CodexInstanceApiRoute[] = [];
-      for (const route of formModelRoutes) {
-        const namespace = route.namespace.trim().toLowerCase();
-        if (
-          !CODEX_MODEL_ROUTE_NAMESPACE_PATTERN.test(namespace) ||
-          CODEX_RESERVED_MODEL_ROUTE_NAMESPACES.has(namespace)
-        ) {
+        const namespaces = new Set<string>();
+        const normalizedRoutes: CodexInstanceApiRoute[] = [];
+        for (const route of formModelRoutes) {
+          const namespace = route.namespace.trim().toLowerCase();
+          if (
+            !CODEX_MODEL_ROUTE_NAMESPACE_PATTERN.test(namespace) ||
+            CODEX_RESERVED_MODEL_ROUTE_NAMESPACES.has(namespace)
+          ) {
+            setFormError(
+              t("instances.form.modelRouting.invalidNamespace"),
+            );
+            setFormErrorTick((prev) => prev + 1);
+            return;
+          }
+          if (namespaces.has(namespace)) {
+            setFormError(
+              t("instances.form.modelRouting.duplicateNamespace"),
+            );
+            setFormErrorTick((prev) => prev + 1);
+            return;
+          }
+          namespaces.add(namespace);
+          const provider = modelRoutingProviderAccounts.find(
+            (account) => account.id === route.providerAccountId,
+          );
+          if (!provider) {
+            setFormError(
+              t("instances.form.modelRouting.providerRequired"),
+            );
+            setFormErrorTick((prev) => prev + 1);
+            return;
+          }
+          normalizedRoutes.push({
+            ...route,
+            namespace,
+            providerAccountId: provider.id,
+          });
+        }
+        if (!normalizedRoutes.some((route) => route.enabled)) {
           setFormError(
-            t("instances.form.modelRouting.invalidNamespace"),
+            t("instances.form.modelRouting.enabledRouteRequired"),
           );
           setFormErrorTick((prev) => prev + 1);
           return;
         }
-        if (namespaces.has(namespace)) {
-          setFormError(
-            t("instances.form.modelRouting.duplicateNamespace"),
-          );
-          setFormErrorTick((prev) => prev + 1);
-          return;
-        }
-        namespaces.add(namespace);
-        const provider = modelRoutingProviderAccounts.find(
-          (account) => account.id === route.providerAccountId,
-        );
-        if (!provider) {
-          setFormError(
-            t("instances.form.modelRouting.providerRequired"),
-          );
-          setFormErrorTick((prev) => prev + 1);
-          return;
-        }
-        normalizedRoutes.push({
-          ...route,
-          namespace,
-          providerAccountId: provider.id,
-        });
-      }
-      if (!normalizedRoutes.some((route) => route.enabled)) {
-        setFormError(
-          t("instances.form.modelRouting.enabledRouteRequired"),
-        );
-        setFormErrorTick((prev) => prev + 1);
-        return;
-      }
 
-      nextModelRouting = buildCodexModelRoutingValue(true, normalizedRoutes);
-      nextExperimentalModels = syncExperimentalModelsWithRouting(
-        formExperimentalModels,
-        normalizedRoutes,
-        accounts,
-        true,
-      );
+        nextModelRouting = buildCodexModelRoutingValue(
+          true,
+          normalizedRoutes,
+          formMixedCatalog,
+        );
       }
-    } else if (editing && isCodexApp && editing.modelRouting?.enabled) {
-      nextModelRouting = buildCodexModelRoutingValue(false, formModelRoutes);
-      nextExperimentalModels = syncExperimentalModelsWithRouting(
-        formExperimentalModels,
-        [],
-        accounts,
-        false,
-      );
     }
     if (editing && isCodexApp && !routingEnabledForSave) {
-      nextModelRouting = buildCodexModelRoutingValue(false, formModelRoutes);
+      nextModelRouting = buildCodexModelRoutingValue(
+        false,
+        formModelRoutes,
+        formMixedCatalog,
+      );
     }
     const nextCatalog = resolveRoutingCatalog(
-      nextExperimentalModels, nextExperimentalModelCatalogEnabled, formExperimentalDefaultModelId,
+      formExperimentalModels, formExperimentalModelCatalogEnabled, formExperimentalDefaultModelId,
     );
     const modelRoutingChanged = Boolean(
       editing &&
@@ -1566,16 +1591,13 @@ export function InstancesManager<TAccount extends AccountLike>({
           updatePayload.followLocalAccount = false;
         }
 
-        const shouldSaveQuickConfig =
-          isCodexApp && (formCodexQuickConfigDirty || modelRoutingChanged);
-        if (shouldSaveQuickConfig) {
+        // A route-only save belongs to the instance, not the pending profile catalog.
+        if (isCodexApp && formCodexQuickConfigDirty) {
           await saveCodexInstanceConfiguration({
             ...updatePayload,
-            experimentalModelCatalogEnabled:
-              nextCatalog.enabled,
+            experimentalModelCatalogEnabled: nextCatalog.enabled,
             experimentalModelCatalogModels: nextCatalog.models,
-            experimentalModelCatalogDefaultModelId:
-              nextCatalog.defaultModelId,
+            experimentalModelCatalogDefaultModelId: nextCatalog.defaultModelId,
           });
           await refreshInstances();
         } else {
@@ -1588,21 +1610,24 @@ export function InstancesManager<TAccount extends AccountLike>({
             await stopInstance(editing.id);
             await startInstance(editing.id);
           } catch (restartError) {
-            if (!formCodexQuickConfig) throw restartError;
             try {
-              await saveCodexInstanceConfiguration({
+              const previousRouting = {
                 instanceId: editing.id,
                 bindAccountId: editing.bindAccountId ?? null,
                 modelRouting: editing.modelRouting ?? buildCodexModelRoutingValue(false, []),
                 deferBindAccountApplication: true,
-                experimentalModelCatalogEnabled:
-                  formCodexQuickConfig.experimental_model_catalog_enabled,
-                experimentalModelCatalogModels:
-                  formCodexQuickConfig.experimental_model_catalog_models,
-                experimentalModelCatalogDefaultModelId:
-                  formCodexQuickConfig.experimental_model_catalog_default_model_id ??
-                  null,
-              });
+              };
+              if (formCodexQuickConfigDirty && formCodexQuickConfig) {
+                await saveCodexInstanceConfiguration({
+                  ...previousRouting,
+                  experimentalModelCatalogEnabled: formCodexQuickConfig.experimental_model_catalog_enabled,
+                  experimentalModelCatalogModels: formCodexQuickConfig.experimental_model_catalog_models,
+                  experimentalModelCatalogDefaultModelId:
+                    formCodexQuickConfig.experimental_model_catalog_default_model_id ?? null,
+                });
+              } else {
+                await updateInstance(previousRouting);
+              }
               await startInstance(editing.id);
             } catch (rollbackError) {
               throw new Error(
@@ -1643,12 +1668,12 @@ export function InstancesManager<TAccount extends AccountLike>({
         if (
           created?.id &&
           nextModelRouting &&
-          nextExperimentalModelCatalogEnabled
+          nextCatalog.enabled
         ) {
           await saveCodexInstanceModelCatalog(
             created.id,
             true,
-            nextExperimentalModels,
+            nextCatalog.models,
             formExperimentalDefaultModelId,
           );
         }
@@ -2168,6 +2193,7 @@ export function InstancesManager<TAccount extends AccountLike>({
       setFormWorkingDir(source.workingDir || "");
       setFormBindAccountId(source.bindAccountId || "");
       setFormModelRoutingEnabled(Boolean(source.modelRouting?.enabled));
+      setFormMixedCatalog(source.modelRouting?.catalog);
       setFormModelRoutes(
         source.modelRouting?.routes?.map((route) => ({ ...route })) ?? [],
       );
@@ -2273,16 +2299,6 @@ export function InstancesManager<TAccount extends AccountLike>({
       .then((quickConfig) => {
         if (!active) return;
         applyFormCodexQuickConfig(quickConfig);
-        if (editing.modelRouting?.enabled && editing.modelRouting.routes?.length) {
-          setFormExperimentalModels(
-            syncExperimentalModelsWithRouting(
-              quickConfig.experimental_model_catalog_models,
-              editing.modelRouting?.routes ?? [],
-              accounts,
-              true,
-            ),
-          );
-        }
       })
       .catch((error) => {
         if (!active) return;
@@ -2300,7 +2316,7 @@ export function InstancesManager<TAccount extends AccountLike>({
     return () => {
       active = false;
     };
-  }, [applyFormCodexQuickConfig, editing, isCodexApp, showModal, t]);
+  }, [applyFormCodexQuickConfig, editing, isCodexApp, showModal, t, maintenanceRevision]);
 
   const renderAccountMenuItems = ({
     visibleAccounts,
@@ -2702,6 +2718,7 @@ export function InstancesManager<TAccount extends AccountLike>({
             isCodexApp ? " instances-list-codex" : ""
           }`}
         >
+          {isCodexApp && <div className="codex-instances-scroll-hint">{t('common.scrollHorizontally')}</div>}
           <div className="instances-list-header">
             <div></div>
             <div>{t("instances.columns.instance", "实例")}</div>
@@ -2757,6 +2774,104 @@ export function InstancesManager<TAccount extends AccountLike>({
                     "instances.actions.showFloatingCardDisabled",
                     "请先绑定账号后再显示悬浮框",
                   );
+            const floatingAction = (
+              <button
+                className="icon-button"
+                title={floatingCardActionTitle}
+                onClick={() => void handleShowFloatingCard(instance)}
+                disabled={
+                  !canShowFloatingCard ||
+                  isInstanceBusy ||
+                  restartingAll ||
+                  bulkActionLoading
+                }
+              >
+                <Eye size={16} />
+              </button>
+            );
+            const startAction = (
+              <button
+                className="icon-button"
+                title={t("instances.actions.start", "启动")}
+                onClick={() => handleStart(instance)}
+                disabled={
+                  isInstanceBusy || restartingAll || bulkActionLoading
+                }
+              >
+                <Play size={16} />
+              </button>
+            );
+            const windowActions = (
+              <>
+                {!isTerminalLaunchInstance && (
+                  <button
+                    className="icon-button"
+                    title={t("instances.actions.openWindow", "定位窗口")}
+                    onClick={() => handleLocateInstance(instance)}
+                    disabled={
+                      !instance.running ||
+                      isInstanceBusy ||
+                      restartingAll ||
+                      bulkActionLoading
+                    }
+                  >
+                    <ExternalLink size={16} />
+                  </button>
+                )}
+                {!isTerminalLaunchInstance && (
+                  <button
+                    className="icon-button danger"
+                    title={t("instances.actions.stop", "停止")}
+                    onClick={() => handleStop(instance)}
+                    disabled={
+                      !instance.running ||
+                      isInstanceBusy ||
+                      restartingAll ||
+                      bulkActionLoading
+                    }
+                  >
+                    <Square size={16} />
+                  </button>
+                )}
+                <button
+                  className="icon-button"
+                  title={t("instances.actions.duplicate")}
+                  onClick={() => openDuplicateModal(instance)}
+                  disabled={
+                    isInstanceBusy || restartingAll || bulkActionLoading
+                  }
+                >
+                  <Copy size={16} />
+                </button>
+              </>
+            );
+            const editAction = (
+              <button
+                className="icon-button"
+                title={t("instances.actions.edit", "编辑")}
+                onClick={() => openEditModal(instance)}
+                disabled={
+                  isInstanceBusy || restartingAll || bulkActionLoading
+                }
+              >
+                <Pencil size={16} />
+              </button>
+            );
+            const deleteAction = (
+              <button
+                className="icon-button danger"
+                title={t("common.delete", "删除")}
+                onClick={() => handleDelete(instance)}
+                disabled={
+                  instance.isDefault ||
+                  isInstanceBusy ||
+                  restartingAll ||
+                  bulkActionLoading
+                }
+              >
+                <Trash2 size={16} />
+              </button>
+            );
             return (
               <div
                 className={`instance-item ${openInlineMenuId === instance.id ? "dropdown-open" : ""}`}
@@ -2886,92 +3001,25 @@ export function InstancesManager<TAccount extends AccountLike>({
                       <Link2 size={16} />
                     </button>
                   )}
-                  <button
-                    className="icon-button"
-                    title={floatingCardActionTitle}
-                    onClick={() => void handleShowFloatingCard(instance)}
-                    disabled={
-                      !canShowFloatingCard ||
-                      isInstanceBusy ||
-                      restartingAll ||
-                      bulkActionLoading
-                    }
-                  >
-                    <Eye size={16} />
-                  </button>
-                  <button
-                    className="icon-button"
-                    title={t("instances.actions.start", "启动")}
-                    onClick={() => handleStart(instance)}
-                    disabled={
-                      isInstanceBusy || restartingAll || bulkActionLoading
-                    }
-                  >
-                    <Play size={16} />
-                  </button>
-                  {!isTerminalLaunchInstance && (
-                    <button
-                      className="icon-button"
-                      title={t("instances.actions.openWindow", "定位窗口")}
-                      onClick={() => handleLocateInstance(instance)}
-                      disabled={
-                        !instance.running ||
-                        isInstanceBusy ||
-                        restartingAll ||
-                        bulkActionLoading
-                      }
-                    >
-                      <ExternalLink size={16} />
-                    </button>
+                  {isCodexApp ? (
+                    <>
+                      {startAction}
+                      {editAction}
+                      <ResponsiveDisclosure variant="row">
+                        {windowActions}
+                        {floatingAction}
+                        {deleteAction}
+                      </ResponsiveDisclosure>
+                    </>
+                  ) : (
+                    <>
+                      {floatingAction}
+                      {startAction}
+                      {windowActions}
+                      {editAction}
+                      {deleteAction}
+                    </>
                   )}
-                  {!isTerminalLaunchInstance && (
-                    <button
-                      className="icon-button danger"
-                      title={t("instances.actions.stop", "停止")}
-                      onClick={() => handleStop(instance)}
-                      disabled={
-                        !instance.running ||
-                        isInstanceBusy ||
-                        restartingAll ||
-                        bulkActionLoading
-                      }
-                    >
-                      <Square size={16} />
-                    </button>
-                  )}
-                  <button
-                    className="icon-button"
-                    title={t("instances.actions.duplicate")}
-                    onClick={() => openDuplicateModal(instance)}
-                    disabled={
-                      isInstanceBusy || restartingAll || bulkActionLoading
-                    }
-                  >
-                    <Copy size={16} />
-                  </button>
-                  <button
-                    className="icon-button"
-                    title={t("instances.actions.edit", "编辑")}
-                    onClick={() => openEditModal(instance)}
-                    disabled={
-                      isInstanceBusy || restartingAll || bulkActionLoading
-                    }
-                  >
-                    <Pencil size={16} />
-                  </button>
-                  <button
-                    className="icon-button danger"
-                    title={t("common.delete", "删除")}
-                    onClick={() => handleDelete(instance)}
-                    disabled={
-                      instance.isDefault ||
-                      isInstanceBusy ||
-                      restartingAll ||
-                      bulkActionLoading
-                    }
-                  >
-                    <Trash2 size={16} />
-                  </button>
                 </div>
               </div>
             );
@@ -3401,13 +3449,6 @@ export function InstancesManager<TAccount extends AccountLike>({
                     }
                     onEnabledChange={(enabled) => {
                       setFormModelRoutingEnabled(enabled);
-                      const catalog = resolveRoutingCatalog(
-                        syncExperimentalModelsWithRouting(formExperimentalModels, formModelRoutes, accounts, enabled),
-                        formExperimentalModelCatalogEnabled,
-                        formExperimentalDefaultModelId,
-                      );
-                      setFormExperimentalModelCatalogEnabled(catalog.enabled);
-                      setFormExperimentalDefaultModelId(catalog.defaultModelId);
                       if (
                         !editing &&
                         enabled &&
@@ -3417,26 +3458,8 @@ export function InstancesManager<TAccount extends AccountLike>({
                           t("instances.form.modelRouting.statusBadge"),
                         );
                       }
-                      setFormExperimentalModels((prevModels) =>
-                        syncExperimentalModelsWithRouting(
-                          prevModels,
-                          formModelRoutes,
-                          accounts,
-                          enabled,
-                        ),
-                      );
                     }}
-                    onRoutesChange={(nextRoutes) => {
-                      setFormModelRoutes(nextRoutes);
-                      setFormExperimentalModels((prevModels) =>
-                        syncExperimentalModelsWithRouting(
-                          prevModels,
-                          nextRoutes,
-                          accounts,
-                          formModelRoutingEnabled,
-                        ),
-                      );
-                    }}
+                    onRoutesChange={setFormModelRoutes}
                     onAccountsRefresh={fetchAccounts}
                     getAccountDisplayText={
                       getAccountDisplayText
@@ -3465,6 +3488,10 @@ export function InstancesManager<TAccount extends AccountLike>({
                 </p>
               </div>
 
+              {isCodexApp && editing && !editing.isDefault && (
+                <CodexWslCommand key={editing.id} instanceId={editing.id} />
+              )}
+
               {isCodexApp && editing && (
                 <div className="form-group instance-codex-quick-config">
                   <div className="instance-codex-quick-header">
@@ -3487,6 +3514,8 @@ export function InstancesManager<TAccount extends AccountLike>({
                           )}
                     </button>
                   </div>
+                  <CodexConfigMaintenance instanceId={editing.id} disabled={Boolean(actionLoading)}
+                    onChanged={() => setMaintenanceRevision(value => value + 1)} />
                   {formCodexQuickConfigLoading ? (
                     <p className="form-hint">
                       {t("common.loading", "加载中...")}
@@ -3535,28 +3564,34 @@ export function InstancesManager<TAccount extends AccountLike>({
                       {(formExperimentalModelCatalogEnabled || formModelRoutingEnabled) && (
                         <CodexExperimentalModelEditor
                           instanceId={editing.id}
-                          models={formExperimentalModels}
-                          defaultModelId={formExperimentalDefaultModelId}
+                          models={formPicker.models}
+                          defaultModelId={formPicker.defaultModelId}
                           mode="summary"
                           availableChannels={formAvailableChannels}
                           resolveModelSource={resolveFormModelSource}
                           onChange={(models) => {
-                            setFormExperimentalModels(models);
+                            if (formModelRoutingEnabled) {
+                              setFormMixedCatalog((prev) => ({ ...(prev ?? formPicker), models }));
+                            } else setFormExperimentalModels(models);
                             setFormCodexQuickConfigError(null);
                           }}
                           onDefaultModelChange={(modelId) => {
-                            setFormExperimentalDefaultModelId(modelId);
+                            if (formModelRoutingEnabled) {
+                              setFormMixedCatalog((prev) => ({ ...(prev ?? formPicker), defaultModelId: modelId }));
+                            } else setFormExperimentalDefaultModelId(modelId);
                             setFormCodexQuickConfigError(null);
                           }}
                           onValidationChange={setFormExperimentalModelsError}
                           onModelRemoved={(removedId) => {
+                            if (!formModelRoutingEnabled) return;
                             setFormModelRoutes((prevRoutes) =>
                               toggleRouteModelInRoutes(prevRoutes, removedId, accounts, "remove"),
                             );
                           }}
-                          onModelAdded={(addedId) => {
+                          onModelAdded={(addedId, discoveredRouteId) => {
+                            if (!formModelRoutingEnabled) return;
                             setFormModelRoutes((prevRoutes) =>
-                              toggleRouteModelInRoutes(prevRoutes, addedId, accounts, "add"),
+                              toggleRouteModelInRoutes(prevRoutes, addedId, accounts, "add", discoveredRouteId),
                             );
                           }}
                           disabled={actionLoading === editing.id || !formExperimentalModelCatalogEnabled}

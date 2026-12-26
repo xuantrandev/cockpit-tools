@@ -1,24 +1,55 @@
 use std::fs::{self, OpenOptions};
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, LazyLock, Mutex};
+use std::sync::{Arc, LazyLock, Mutex, Weak};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use serde::de::DeserializeOwned;
 use sha2::{Digest, Sha256};
 
-static PATH_WRITE_LOCKS: LazyLock<Mutex<std::collections::HashMap<PathBuf, Arc<Mutex<()>>>>> =
+static PATH_WRITE_LOCKS: LazyLock<Mutex<std::collections::HashMap<PathBuf, Weak<PathWriteLock>>>> =
     LazyLock::new(|| Mutex::new(std::collections::HashMap::new()));
 
-fn path_write_lock(path: &Path) -> Result<Arc<Mutex<()>>, String> {
-    let normalized = path.to_path_buf();
+struct PathWriteLock {
+    path: PathBuf,
+    mutex: Mutex<()>,
+}
+
+impl std::ops::Deref for PathWriteLock {
+    type Target = Mutex<()>;
+
+    fn deref(&self) -> &Self::Target {
+        &self.mutex
+    }
+}
+
+impl Drop for PathWriteLock {
+    fn drop(&mut self) {
+        if let Ok(mut locks) = PATH_WRITE_LOCKS.lock() {
+            // Another writer may already have installed a new lock for this path.
+            if locks
+                .get(&self.path)
+                .is_some_and(|entry| std::ptr::eq(entry.as_ptr(), self))
+            {
+                locks.remove(&self.path);
+            }
+        }
+    }
+}
+
+fn path_write_lock(path: &Path) -> Result<Arc<PathWriteLock>, String> {
     let mut locks = PATH_WRITE_LOCKS
         .lock()
         .map_err(|_| "文件写入锁表已损坏".to_string())?;
-    Ok(locks
-        .entry(normalized)
-        .or_insert_with(|| Arc::new(Mutex::new(())))
-        .clone())
+    if let Some(lock) = locks.get(path).and_then(Weak::upgrade) {
+        return Ok(lock);
+    }
+    let lock = Arc::new(PathWriteLock {
+        path: path.to_owned(),
+        mutex: Mutex::new(()),
+    });
+    locks.insert(path.to_owned(), Arc::downgrade(&lock));
+    Ok(lock)
 }
 
 /// Hold a file stable while validating it and committing a change to another file.
@@ -43,7 +74,7 @@ fn format_io_error(action: &str, path: &Path, err: &std::io::Error) -> String {
     format!("{}失败: path={}, error={}", action, path.display(), err)
 }
 
-fn build_backup_path(path: &Path) -> Result<PathBuf, String> {
+pub(super) fn build_backup_path(path: &Path) -> Result<PathBuf, String> {
     let parent = path.parent().ok_or("无法定位目标目录")?;
     let file_name = path
         .file_name()
@@ -355,14 +386,58 @@ pub(crate) fn update_string_atomic<F>(path: &Path, build_content: F) -> Result<(
 where
     F: FnOnce(Option<&str>) -> Result<String, String>,
 {
+    update_string_atomic_or_skip(path, None, |current| build_content(current).map(Some))
+}
+
+/// Merge a background update with the latest contents without recreating a file
+/// that a foreground operation has deleted.
+pub(crate) fn update_existing_string_atomic<F>(
+    path: &Path,
+    max_bytes: usize,
+    build_content: F,
+) -> Result<(), String>
+where
+    F: FnOnce(&str) -> Result<Option<String>, String>,
+{
+    update_string_atomic_or_skip(path, Some(max_bytes), |current| match current {
+        Some(current) => build_content(current),
+        None => Ok(None),
+    })
+}
+
+fn update_string_atomic_or_skip<F>(
+    path: &Path,
+    max_bytes: Option<usize>,
+    build_content: F,
+) -> Result<(), String>
+where
+    F: FnOnce(Option<&str>) -> Result<Option<String>, String>,
+{
     let lock = path_write_lock(path)?;
     let _guard = lock.lock().map_err(|_| "文件写入锁已损坏".to_string())?;
-    let current = match fs::read_to_string(path) {
+    let current = match max_bytes {
+        Some(limit) => fs::File::open(path).and_then(|file| {
+            let mut content = String::new();
+            file.take(limit.saturating_add(1) as u64)
+                .read_to_string(&mut content)?;
+            if content.len() > limit {
+                return Err(std::io::Error::new(
+                    std::io::ErrorKind::InvalidData,
+                    "文件超过后台更新大小上限",
+                ));
+            }
+            Ok(content)
+        }),
+        None => fs::read_to_string(path),
+    };
+    let current = match current {
         Ok(content) => Some(content),
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => None,
         Err(error) => return Err(format_io_error("读取待更新文件", path, &error)),
     };
-    let content = build_content(current.as_deref())?;
+    let Some(content) = build_content(current.as_deref())? else {
+        return Ok(());
+    };
     if current.as_deref() == Some(content.as_str()) {
         return Ok(());
     }
@@ -655,4 +730,27 @@ pub fn parse_json_with_auto_restore<T: DeserializeOwned>(
             Err(original_err)
         }
     }
+}
+
+#[cfg(test)]
+#[test]
+fn path_lock_registry_releases_idle_entries_without_splitting_live_locks() {
+    let temp = tempfile::tempdir().unwrap();
+    let p = temp.path().join("live");
+    let a = path_write_lock(&p).unwrap();
+    let held = a.lock().unwrap();
+    for i in 0..2000 {
+        drop(path_write_lock(&temp.path().join(i.to_string())).unwrap());
+    }
+    let b = path_write_lock(&p).unwrap();
+    assert!(b.try_lock().is_err());
+    drop(held);
+    assert!(b.try_lock().is_ok());
+    let count = PATH_WRITE_LOCKS
+        .lock()
+        .unwrap()
+        .keys()
+        .filter(|k| k.starts_with(temp.path()))
+        .count();
+    assert_eq!(count, 1);
 }

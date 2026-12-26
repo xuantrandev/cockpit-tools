@@ -3,15 +3,19 @@ use super::automation_protocol::{
     VERSION,
 };
 use super::codebuddy_cli::{AccountRef, LaunchTarget, Region};
-use super::{codex_local_access, config, i18n, logger};
+use super::{
+    account_groups_store, codex_account, codex_local_access, codex_pelican, config, i18n, logger,
+};
 use crate::commands;
 use serde_json::{json, Value};
+use std::collections::HashSet;
 use std::sync::LazyLock;
 use tauri::{AppHandle, Emitter};
 use tokio::sync::Mutex;
 
 mod accounts;
 mod codebuddy_credits;
+pub(crate) mod workbuddy_credits;
 mod quotas;
 mod rate_limits;
 mod t3code;
@@ -119,6 +123,66 @@ impl Failure {
         };
         Self::new(&error, key)
     }
+
+    fn pelican(error: String) -> Self {
+        let code = error.split(':').next().unwrap_or_default();
+        let Some(suffix) = code.strip_prefix("pelican.error.") else {
+            logger::log_warn(&format!("[Automation] Pelican error: {code}"));
+            return Self::new("operation_failed", "common.automation.operationFailed");
+        };
+        let code = match suffix {
+            "stateUnavailable" => (
+                "pelican_state_unavailable",
+                "pelican.error.stateUnavailable",
+            ),
+            "accountsRequired" => (
+                "pelican_accounts_required",
+                "pelican.error.accountsRequired",
+            ),
+            "invalidAccount" => ("pelican_invalid_account", "pelican.error.invalidAccount"),
+            "invalidRequest" => ("pelican_invalid_request", "pelican.error.invalidRequest"),
+            "invalidConcurrency" => (
+                "pelican_invalid_concurrency",
+                "pelican.error.invalidConcurrency",
+            ),
+            "invalidRetention" => (
+                "pelican_invalid_retention",
+                "pelican.error.invalidRetention",
+            ),
+            "alreadyRunning" => ("pelican_already_running", "pelican.error.alreadyRunning"),
+            "artifactMissing" => ("pelican_artifact_missing", "pelican.error.artifactMissing"),
+            "cancelTimeout" => ("pelican_cancel_timeout", "pelican.error.cancelTimeout"),
+            "stillRunning" => ("pelican_still_running", "pelican.error.stillRunning"),
+            "workerFailed" => ("pelican_worker_failed", "pelican.error.workerFailed"),
+            "storageTimeout" => ("pelican_storage_timeout", "pelican.error.storageTimeout"),
+            "accountUnavailable" => (
+                "pelican_account_unavailable",
+                "pelican.error.accountUnavailable",
+            ),
+            "storage" => ("pelican_storage", "pelican.error.storage"),
+            "unsafePath" => ("pelican_unsafe_path", "pelican.error.unsafePath"),
+            "historyMissing" => ("pelican_history_missing", "pelican.error.historyMissing"),
+            "invalidId" => ("pelican_invalid_id", "pelican.error.invalidId"),
+            "providerUnavailable" => (
+                "pelican_provider_unavailable",
+                "pelican.error.providerUnavailable",
+            ),
+            "providerChanged" => ("pelican_provider_changed", "pelican.error.providerChanged"),
+            "fingerprintImageRequired" => (
+                "pelican_fingerprint_image_required",
+                "pelican.error.fingerprintImageRequired",
+            ),
+            "fingerprintImageFailed" => (
+                "pelican_fingerprint_image_failed",
+                "pelican.error.fingerprintImageFailed",
+            ),
+            _ => {
+                logger::log_warn(&format!("[Automation] Unknown Pelican error: {code}"));
+                ("operation_failed", "common.automation.operationFailed")
+            }
+        };
+        Self::new(code.0, code.1)
+    }
 }
 
 async fn blocking<T: Send + 'static>(
@@ -155,6 +219,227 @@ fn check_ids(ids: &[String]) -> Result<(), Failure> {
         ));
     }
     ids.iter().try_for_each(|id| check_id(id))
+}
+
+const MAX_CODEX_TAG_LENGTH: usize = 20;
+
+fn codex_account_not_found() -> Failure {
+    Failure::new("account_not_found", "common.automation.accountNotFound")
+}
+
+fn normalize_codex_tag_list(tags: Vec<String>) -> Result<Vec<String>, Failure> {
+    let mut normalized = Vec::new();
+    let mut seen = HashSet::new();
+    for raw in tags {
+        let tag = raw.trim().to_lowercase();
+        if tag.is_empty() || tag.chars().count() > MAX_CODEX_TAG_LENGTH {
+            return Err(Failure::new(
+                "invalid_tag",
+                "common.automation.invalidTag",
+            ));
+        }
+        if seen.insert(tag.clone()) {
+            normalized.push(tag);
+        }
+    }
+    Ok(normalized)
+}
+
+fn apply_codex_tag_changes(
+    mut tags: Vec<String>,
+    add: &[String],
+    remove: &[String],
+) -> Vec<String> {
+    let remove_keys: HashSet<String> = remove
+        .iter()
+        .map(|tag| tag.trim().to_lowercase())
+        .collect();
+    tags.retain(|tag| !remove_keys.contains(&tag.trim().to_lowercase()));
+    let mut present: HashSet<String> = tags.iter().map(|tag| tag.trim().to_lowercase()).collect();
+    for tag in add {
+        if present.insert(tag.clone()) {
+            tags.push(tag.clone());
+        }
+    }
+    tags
+}
+
+fn require_codex_accounts(account_ids: &[String]) -> Result<(), Failure> {
+    for account_id in account_ids {
+        if codex_account::load_account_checked(account_id)
+            .map_err(Failure::host)?
+            .is_none()
+        {
+            return Err(codex_account_not_found());
+        }
+    }
+    Ok(())
+}
+
+fn codex_group_not_found() -> Failure {
+    Failure::new("group_not_found", "common.automation.groupNotFound")
+}
+
+fn codex_group_name_ambiguous() -> Failure {
+    Failure::new(
+        "group_name_ambiguous",
+        "common.automation.groupNameAmbiguous",
+    )
+}
+
+fn resolve_codex_group_index(groups: &[Value], selector: &str) -> Result<usize, Failure> {
+    let selector = selector.trim();
+    if selector.is_empty() {
+        return Err(codex_group_not_found());
+    }
+    if let Some(index) = groups
+        .iter()
+        .position(|group| group.get("id").and_then(Value::as_str) == Some(selector))
+    {
+        return Ok(index);
+    }
+    let mut matches = groups.iter().enumerate().filter(|(_, group)| {
+        group
+            .get("name")
+            .and_then(Value::as_str)
+            .is_some_and(|name| name.trim() == selector)
+    });
+    let first = matches.next().map(|(index, _)| index);
+    match (first, matches.next()) {
+        (Some(index), None) => Ok(index),
+        (Some(_), Some(_)) => Err(codex_group_name_ambiguous()),
+        _ => Err(codex_group_not_found()),
+    }
+}
+
+fn ensure_group_members(group: &mut Value) -> Result<&mut Vec<Value>, Failure> {
+    let object = group
+        .as_object_mut()
+        .ok_or_else(|| Failure::new("operation_failed", "common.automation.operationFailed"))?;
+    if !object.contains_key("accountIds") {
+        object.insert("accountIds".to_string(), Value::Array(Vec::new()));
+    }
+    object
+        .get_mut("accountIds")
+        .and_then(Value::as_array_mut)
+        .ok_or_else(|| Failure::new("operation_failed", "common.automation.operationFailed"))
+}
+
+fn add_codex_group_accounts(
+    groups: &mut [Value],
+    group: &str,
+    account_ids: &[String],
+) -> Result<bool, Failure> {
+    let index = resolve_codex_group_index(groups, group)?;
+    let members = ensure_group_members(&mut groups[index])?;
+    let mut changed = false;
+    for account_id in account_ids {
+        if !members
+            .iter()
+            .any(|member| member.as_str() == Some(account_id.as_str()))
+        {
+            members.push(json!(account_id));
+            changed = true;
+        }
+    }
+    Ok(changed)
+}
+
+fn remove_codex_group_accounts(
+    groups: &mut [Value],
+    group: &str,
+    account_ids: &[String],
+) -> Result<bool, Failure> {
+    let index = resolve_codex_group_index(groups, group)?;
+    let Some(members) = groups[index]
+        .get_mut("accountIds")
+        .and_then(Value::as_array_mut)
+    else {
+        return Ok(false);
+    };
+    let before = members.len();
+    members.retain(|member| {
+        member
+            .as_str()
+            .is_none_or(|account_id| !account_ids.iter().any(|id| id.as_str() == account_id))
+    });
+    Ok(members.len() != before)
+}
+
+fn move_codex_group_accounts(
+    groups: &mut [Value],
+    from_group: &str,
+    to_group: &str,
+    account_ids: &[String],
+) -> Result<bool, Failure> {
+    let from = resolve_codex_group_index(groups, from_group)?;
+    let to = resolve_codex_group_index(groups, to_group)?;
+    if from == to {
+        return Ok(false);
+    }
+    let selected: HashSet<&str> = account_ids.iter().map(String::as_str).collect();
+    let moving: Vec<String> = groups[from]
+        .get("accountIds")
+        .and_then(Value::as_array)
+        .map(|members| {
+            members
+                .iter()
+                .filter_map(Value::as_str)
+                .filter(|account_id| selected.contains(account_id))
+                .map(str::to_owned)
+                .collect()
+        })
+        .unwrap_or_default();
+    if moving.is_empty() {
+        return Ok(false);
+    }
+    if let Some(members) = groups[from]
+        .get_mut("accountIds")
+        .and_then(Value::as_array_mut)
+    {
+        members.retain(|member| {
+            member
+                .as_str()
+                .is_none_or(|account_id| !selected.contains(account_id))
+        });
+    }
+    let target_members = ensure_group_members(&mut groups[to])?;
+    for account_id in moving {
+        if !target_members
+            .iter()
+            .any(|member| member.as_str() == Some(account_id.as_str()))
+        {
+            target_members.push(json!(account_id));
+        }
+    }
+    Ok(true)
+}
+
+fn update_codex_groups(
+    mut apply: impl FnMut(&mut Vec<Value>) -> Result<bool, Failure>,
+) -> Result<Value, Failure> {
+    let store = account_groups_store::store(account_groups_store::CODEX)
+        .map_err(Failure::host)?;
+    for _ in 0..3 {
+        let snapshot = store.snapshot().map_err(Failure::host)?;
+        let mut groups: Vec<Value> = serde_json::from_str(&snapshot.data)
+            .map_err(|_| Failure::new("operation_failed", "common.automation.operationFailed"))?;
+        let changed = apply(&mut groups)?;
+        if !changed {
+            return Ok(json!({"groups": groups, "revision": snapshot.revision}));
+        }
+        let data = serde_json::to_string(&groups)
+            .map_err(|_| Failure::new("operation_failed", "common.automation.operationFailed"))?;
+        match store.replace_json(&data, Some(snapshot.revision)) {
+            Ok(revision) => return Ok(json!({"groups": groups, "revision": revision})),
+            Err(error) if error == account_groups_store::CONFLICT => continue,
+            Err(error) => return Err(Failure::host(error)),
+        }
+    }
+    Err(Failure::new(
+        "operation_failed",
+        "common.automation.operationFailed",
+    ))
 }
 
 pub(super) async fn handle(request: Request, authorized: bool) -> Reply {
@@ -211,8 +496,14 @@ async fn execute(command: Operation) -> Result<Value, Failure> {
         } => switch_target(platform, account_id, true).await,
         Operation::CodexDefaultStatus => {
             let profile = codex_default_profile().await?;
+            let key = blocking(|| {
+                Ok(super::codex_client_policy::profile_key(
+                    &super::codex_account::get_codex_home(),
+                ))
+            })
+            .await?;
             Ok(
-                json!({"instanceId": profile.id, "boundAccountId": profile.bind_account_id,
+                json!({"profileKey": key, "instanceId": profile.id, "boundAccountId": profile.bind_account_id,
                 "running": profile.running, "launchMode": profile.launch_mode}),
             )
         }
@@ -284,6 +575,165 @@ async fn execute(command: Operation) -> Result<Value, Failure> {
                 let _ = app()?.emit("codex-local-access-state-updated", ());
             }
             Ok(json!({ "members": state.service_members, "removedAccountIds": removed_ids }))
+        }
+        Operation::CodexPelicanStart {
+            account_ids,
+            prompt,
+            model,
+            effort,
+            concurrency,
+        } => {
+            let request = codex_pelican::StartRequest {
+                mode: Default::default(),
+                fingerprint: None,
+                account_ids,
+                provider_targets: Vec::new(),
+                prompt,
+                model,
+                effort,
+                concurrency,
+            };
+            let batch = codex_pelican::start(app()?, request)
+                .await
+                .map_err(Failure::pelican)?;
+            Ok(json!(batch))
+        }
+        Operation::CodexPelicanFingerprintStart {
+            account_ids,
+            provider_targets,
+            model,
+            effort,
+            concurrency,
+            image,
+            tokenizer,
+        } => {
+            let request = codex_pelican::StartRequest {
+                mode: codex_pelican::TestMode::Fingerprint,
+                fingerprint: Some(codex_pelican::FingerprintOptions {
+                    image,
+                    tokenizer,
+                    prepared_challenges: None,
+                }),
+                account_ids,
+                provider_targets: provider_targets
+                    .into_iter()
+                    .map(|target| codex_pelican::ProviderTarget {
+                        provider_id: target.provider_id,
+                        api_key_id: target.api_key_id,
+                        model: target.model,
+                    })
+                    .collect(),
+                prompt: String::new(),
+                model,
+                effort,
+                concurrency,
+            };
+            let batch = codex_pelican::start(app()?, request)
+                .await
+                .map_err(Failure::pelican)?;
+            Ok(json!(batch))
+        }
+        Operation::CodexPelicanProviderTargets => {
+            let targets = codex_pelican::provider_targets()
+                .await
+                .map_err(Failure::pelican)?;
+            Ok(json!(targets))
+        }
+        Operation::CodexPelicanActive => {
+            Ok(json!(codex_pelican::active().map_err(Failure::pelican)?))
+        }
+        Operation::CodexPelicanGet { batch_id } => {
+            let batch = codex_pelican::get(batch_id)
+                .await
+                .map_err(Failure::pelican)?;
+            Ok(json!(batch))
+        }
+        Operation::CodexPelicanHistory { offset, limit } => {
+            let history = codex_pelican::history(offset, limit)
+                .await
+                .map_err(Failure::pelican)?;
+            Ok(json!(history))
+        }
+        Operation::CodexPelicanCancel { batch_id } => {
+            let batch = codex_pelican::cancel(batch_id)
+                .await
+                .map_err(Failure::pelican)?;
+            Ok(json!(batch))
+        }
+        Operation::CodexAccountTagsUpdate {
+            account_ids,
+            add,
+            remove,
+        } => {
+            check_ids(&account_ids)?;
+            let add_tags = normalize_codex_tag_list(add)?;
+            let remove_tags = normalize_codex_tag_list(remove)?;
+            if add_tags.is_empty() && remove_tags.is_empty() {
+                return Err(Failure::new(
+                    "invalid_tag",
+                    "common.automation.invalidTag",
+                ));
+            }
+            let mut current_accounts = Vec::with_capacity(account_ids.len());
+            for account_id in &account_ids {
+                current_accounts.push(
+                    codex_account::load_account_checked(account_id)
+                        .map_err(Failure::host)?
+                        .ok_or_else(codex_account_not_found)?,
+                );
+            }
+            let mut updated_accounts = Vec::with_capacity(account_ids.len());
+            for (account_id, current) in account_ids.iter().zip(current_accounts) {
+                let tags = apply_codex_tag_changes(
+                    current.tags.unwrap_or_default(),
+                    &add_tags,
+                    &remove_tags,
+                );
+                let updated = codex_account::update_account_tags(account_id, tags)
+                    .map_err(Failure::host)?;
+                updated_accounts.push(json!({
+                    "id": updated.id,
+                    "email": updated.email,
+                    "tags": updated.tags.unwrap_or_default(),
+                }));
+            }
+            Ok(json!({"accounts": updated_accounts}))
+        }
+        Operation::CodexAccountGroupsList => {
+            let store = account_groups_store::store(account_groups_store::CODEX)
+                .map_err(Failure::host)?;
+            let snapshot = store.snapshot().map_err(Failure::host)?;
+            let groups: Vec<Value> = serde_json::from_str(&snapshot.data).map_err(|_| {
+                Failure::new("operation_failed", "common.automation.operationFailed")
+            })?;
+            Ok(json!({"groups": groups, "revision": snapshot.revision}))
+        }
+        Operation::CodexAccountGroupAdd {
+            group,
+            account_ids,
+        } => {
+            check_ids(&account_ids)?;
+            require_codex_accounts(&account_ids)?;
+            update_codex_groups(|groups| add_codex_group_accounts(groups, &group, &account_ids))
+        }
+        Operation::CodexAccountGroupRemove {
+            group,
+            account_ids,
+        } => {
+            check_ids(&account_ids)?;
+            require_codex_accounts(&account_ids)?;
+            update_codex_groups(|groups| remove_codex_group_accounts(groups, &group, &account_ids))
+        }
+        Operation::CodexAccountGroupMove {
+            from_group,
+            to_group,
+            account_ids,
+        } => {
+            check_ids(&account_ids)?;
+            require_codex_accounts(&account_ids)?;
+            update_codex_groups(|groups| {
+                move_codex_group_accounts(groups, &from_group, &to_group, &account_ids)
+            })
         }
     }
 }
@@ -496,6 +946,8 @@ async fn switch(
                 None,
                 Some(launch),
                 Some(true),
+                None,
+                None,
             ))
             .await
             .map_err(Failure::host)?;
@@ -537,7 +989,7 @@ async fn switch(
         Cursor => Box::pin(commands::cursor::inject_cursor_account(app, id)).await,
         Grok => {
             let launch_id = id.clone();
-            let message = blocking(move || commands::grok::switch_grok_account(app, id)).await?;
+            let message = commands::grok::switch_grok_account(app, id).await.map_err(Failure::host)?;
             let effect = switch_effect(platform, &message)?;
             if launch {
                 commands::grok_instance::grok_execute_instance_launch_command(
@@ -591,7 +1043,7 @@ async fn switch(
             }));
         }
         Zcode => {
-            blocking(move || commands::zcode::switch_zcode(app, id, true)).await?;
+            commands::zcode::switch_zcode(app, id, true).await.map_err(Failure::host)?;
             return Ok(launch_effect("client_started"));
         }
         Trae | TraeSolo | TraeCn | TraeSoloCn => {
@@ -634,4 +1086,108 @@ async fn switch(
         effect.kind = "client_started";
     }
     Ok(effect)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{
+        add_codex_group_accounts, apply_codex_tag_changes, move_codex_group_accounts,
+        normalize_codex_tag_list, remove_codex_group_accounts, resolve_codex_group_index, Failure,
+    };
+    use serde_json::json;
+
+    fn mapped(error: &str) -> (String, &'static str) {
+        let failure = Failure::pelican(error.to_owned());
+        (failure.code, failure.key)
+    }
+
+    #[test]
+    fn maps_pelican_errors_without_exposing_details() {
+        assert_eq!(
+            mapped("pelican.error.alreadyRunning"),
+            (
+                "pelican_already_running".to_owned(),
+                "pelican.error.alreadyRunning"
+            )
+        );
+        assert_eq!(
+            mapped("pelican.error.storage: C:\\private\\pelican\\history.sqlite3"),
+            ("pelican_storage".to_owned(), "pelican.error.storage")
+        );
+        assert_eq!(
+            mapped("pelican.error.fingerprintImageFailed"),
+            (
+                "pelican_fingerprint_image_failed".to_owned(),
+                "pelican.error.fingerprintImageFailed"
+            )
+        );
+        assert_eq!(
+            mapped("unexpected failure"),
+            (
+                "operation_failed".to_owned(),
+                "common.automation.operationFailed"
+            )
+        );
+    }
+
+    #[test]
+    fn normalizes_and_applies_codex_tag_changes() {
+        let add = normalize_codex_tag_list(vec![" 正常 ".into(), "Normal".into(), "normal".into()])
+            .unwrap();
+        let remove = normalize_codex_tag_list(vec!["降智".into()]).unwrap();
+        assert_eq!(add, ["正常", "normal"]);
+        assert_eq!(remove, ["降智"]);
+        assert_eq!(
+            apply_codex_tag_changes(
+                vec!["降智".into(), "Keep".into(), "正常".into()],
+                &add,
+                &remove,
+            ),
+            ["Keep", "正常", "normal"]
+        );
+        assert!(normalize_codex_tag_list(vec!["".into()]).is_err());
+        assert!(normalize_codex_tag_list(vec!["x".repeat(21)]).is_err());
+    }
+
+    #[test]
+    fn resolves_codex_groups_by_id_or_unique_name() {
+        let groups = [
+            json!({"id": "g1", "name": "正常"}),
+            json!({"id": "g2", "name": "降智"}),
+            json!({"id": "g3", "name": "同名"}),
+            json!({"id": "g4", "name": "同名"}),
+        ];
+        assert_eq!(resolve_codex_group_index(&groups, "g1").unwrap(), 0);
+        assert_eq!(resolve_codex_group_index(&groups, "降智").unwrap(), 1);
+        assert_eq!(
+            resolve_codex_group_index(&groups, "missing")
+                .unwrap_err()
+                .code,
+            "group_not_found"
+        );
+        assert_eq!(
+            resolve_codex_group_index(&groups, "同名")
+                .unwrap_err()
+                .code,
+            "group_name_ambiguous"
+        );
+    }
+
+    #[test]
+    fn updates_codex_group_membership_without_dropping_other_groups() {
+        let mut groups = [
+            json!({"id": "g1", "name": "正常", "accountIds": ["a"]}),
+            json!({"id": "g2", "name": "降智", "accountIds": ["a", "b"]}),
+            json!({"id": "g3", "name": "其他", "accountIds": ["a"]}),
+        ];
+        assert!(add_codex_group_accounts(&mut groups, "正常", &["b".into()]).unwrap());
+        assert_eq!(groups[0]["accountIds"], json!(["a", "b"]));
+        assert_eq!(groups[2]["accountIds"], json!(["a"]));
+        assert!(remove_codex_group_accounts(&mut groups, "降智", &["b".into()]).unwrap());
+        assert_eq!(groups[1]["accountIds"], json!(["a"]));
+        assert!(move_codex_group_accounts(&mut groups, "降智", "正常", &["a".into()]).unwrap());
+        assert_eq!(groups[0]["accountIds"], json!(["a", "b"]));
+        assert_eq!(groups[1]["accountIds"], json!([]));
+        assert_eq!(groups[2]["accountIds"], json!(["a"]));
+    }
 }

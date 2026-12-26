@@ -116,6 +116,7 @@ test("AIGROW preset uses its native Responses endpoint directly", () => {
   const preset = findCodexApiProviderPresetByBaseUrl("https://aigrow.gg/v1/");
   assert.equal(preset?.id, "aigrow");
   assert.equal(preset.modelCatalog?.[0], "gpt-6.2-sol");
+  assert.ok(preset.modelCatalog?.includes("gpt-6.3-astra"));
   const profile = resolveCodexProviderCapabilityProfile({ baseUrl: preset.baseUrls[0] });
   assert.equal(profile.wireApi, "responses");
   assert.equal(profile.supportsDirect, true);
@@ -275,10 +276,11 @@ test("both MiniMax presets declare image input for their vision-capable models",
     const preset = findCodexApiProviderPresetById(presetId);
 
     assert.ok(preset);
-    assert.deepEqual(preset.modelCatalog, ["MiniMax-M3", "MiniMax-M3.1-Flash", "MiniMax-M2.7"]);
-    assert.deepEqual(preset.visionModelCatalog, ["MiniMax-M3", "MiniMax-M3.1-Flash"]);
+    assert.deepEqual(preset.modelCatalog, ["MiniMax-M3", "MiniMax-M3.1-Flash", "MiniMax-M4", "MiniMax-M2.7"]);
+    assert.deepEqual(preset.visionModelCatalog, ["MiniMax-M3", "MiniMax-M3.1-Flash", "MiniMax-M4"]);
 
     const support = codexApiProviderPresetVisionSupport(preset);
+    assert.equal(support["minimax-m4"], true);
     assert.equal(support["minimax-m3"], true);
     assert.equal(support["minimax-m3.1-flash"], true);
     assert.equal(support["minimax-m2.7"], undefined);

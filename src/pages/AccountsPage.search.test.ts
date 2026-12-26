@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { loadHookModule } from '../../tests/helpers/reactHookHarness';
+import * as filters from '../utils/accountsOverviewFilterPersistence';
 import type { Account } from '../types/account';
 import type { useAccountsPageController } from './AccountsPage';
 
@@ -12,7 +13,7 @@ const accounts: Account[] = Array.from({ length: 5 }, (_, index) => ({
   token: { access_token: '', refresh_token: '', expires_in: 0, expiry_timestamp: 0, token_type: 'Bearer' },
 }));
 
-function renderOverview() {
+function renderOverview(rememberFilters = true) {
   const noop = () => {};
   const window = new EventTarget();
   const pagination = {};
@@ -20,17 +21,23 @@ function renderOverview() {
   const history = { records: [], refresh: noop };
   const filterAccountsByGroup = (items: Account[]) => items.filter((account) => account.id !== '4');
   const controllerModule = loadHookModule(new URL('./AccountsPage.tsx', import.meta.url), {
+    '../components/platform/AccountAppearance': { useModernAccounts: () => true, AccountCard: 'div' },
     './AccountsOverviewView': {},
     '../components/AccountLastUsed': {},
     '../components/antigravity/AntigravityCompactQuotas': {},
     '../components/AntigravityLaunchDialog': {},
+    '../components/codex/CodexPlatformLaunch': {},
     '../components/antigravity/AntigravityAccountProxyButton': {},
     '../components/antigravity/AntigravityProxyAccountDialog': {},
     '@tauri-apps/api/core': { invoke: async () => [] },
     '@tauri-apps/api/event': { listen: async () => noop },
+    '../utils/tauriEventListener': { subscribeTauriEvent: () => noop },
+    '../hooks/useRemotePlatformContext': {
+      useRemotePlatformContext: () => ({ isRemote: false, getUsageBadges: () => [] }),
+    },
     'react-i18next': { useTranslation: () => ({ t: (key: string) => key, i18n: { language: 'en' } }) },
     '../stores/useAccountStore': {
-      useAccountStore: () => ({ accounts, currentAccountsByTarget: {}, fetchAccounts: noop, fetchCurrentAccount: noop }),
+      useAccountStore: () => ({ accounts, currentAccountsByTarget: {}, fetchAccounts: async () => {}, fetchCurrentAccount: noop }),
     },
     '../stores/useAntigravityProxyStore': { useAntigravityProxyStore: { getState: () => ({ reload: noop }) } },
     '../services/groupService': { getDisplayGroups: async () => [] },
@@ -47,12 +54,19 @@ function renderOverview() {
         controllerModule.hooks.useState(initial),
     },
     '../hooks/useDurableUiSetting': { useDurableUiSetting: () => null },
+    '../utils/accountsOverviewFilterPersistence': {
+      ...filters, readAccountsOverviewFilterPersistenceEnabled: () => rememberFilters,
+    },
+    '../hooks/useAccountsOverviewLayout': {
+      useAccountsOverviewLayout: (): unknown => controllerModule.hooks.useState('grid'),
+    },
     '../hooks/useAntigravityRuntimeTarget': { useAntigravityRuntimeTarget: () => 'ide' },
     '../hooks/useLocalHistory': { useLocalHistory: () => history },
     '../hooks/useAntigravityRecycleJob': { useAntigravityRecycleJob: () => ({}) },
     '../hooks/useExportJsonModal': { useExportJsonModal: () => ({}) },
     '../components/ModalErrorMessage': { useModalErrorState: () => ({ set: noop }) },
     '../hooks/useMfaCountdown': { useMfaCountdown: noop },
+    '../hooks/useStaticCountdownNow': { useStaticCountdownNow: () => Date.now() },
     '../hooks/useRememberMfaQuery': { useRememberMfaQuery: () => noop },
     '../hooks/useAccountFormLoad': { useAccountFormLoad: () => ({}) },
     '../hooks/useAccountNoteMailPreview': { useAccountNoteMailPreview: () => ({}) },
@@ -66,10 +80,23 @@ function renderOverview() {
   const overview: ReturnType<typeof useAccountsPageController> = controllerModule.render(() => render({}));
   return {
     overview,
+    refreshConfig: () => window.dispatchEvent(new Event('config-updated')),
     flush: (): typeof overview => controllerModule.flush(),
     unmount: controllerModule.unmount,
   };
 }
+
+test('Antigravity keeps the active layout across config refreshes regardless of filter memory', (t) => {
+  for (const remember of [true, false]) {
+    const fixture = renderOverview(remember);
+    t.after(fixture.unmount);
+    for (const mode of ['list', 'compact'] as const) {
+      fixture.overview.handleViewModeChange(mode);
+      fixture.refreshConfig();
+      assert.equal(fixture.flush().viewMode, mode);
+    }
+  }
+});
 
 test('Antigravity search matches a pasted email with surrounding whitespace', (t) => {
   const fixture = renderOverview();

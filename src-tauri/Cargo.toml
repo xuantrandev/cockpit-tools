@@ -1,6 +1,6 @@
 [package]
 name = "cockpit-tools"
-version = "1.5.10"
+version = "1.6.9"
 description = "Cockpit Tools"
 authors = ["jlcodes"]
 license = "CC-BY-NC-SA-4.0"
@@ -40,9 +40,12 @@ tauri-plugin-autostart = "2"
 tauri-plugin-single-instance = { version = "2", features = ["deep-link"] }
 tauri-plugin-deep-link = "2"
 serde = { version = "1", features = ["derive"] }
+fontdue = "0.9.5"
+png = "0.18"
 serde_yaml = "0.9"
-serde_json = { version = "1", features = ["arbitrary_precision"] }
+serde_json = { version = "1", features = ["arbitrary_precision", "raw_value"] }
 toml_edit = "0.20"
+jsonc-parser = { version = "0.34.2", features = ["cst", "serde"] }
 uuid = { version = "1.10", features = ["v4", "v7", "serde"] }
 axum = { version = "0.8", features = ["ws", "multipart"] }
 http-body-util = "0.1"
@@ -123,6 +126,7 @@ winreg = "0.55"
 junction.workspace = true
 
 [target.'cfg(target_os = "macos")'.dependencies]
+tauri = { version = "2", features = ["macos-private-api", "macos-proxy"] }
 core-foundation = "0.10"
 mac-notification-sys = "0.6"
 plist = "1.8"

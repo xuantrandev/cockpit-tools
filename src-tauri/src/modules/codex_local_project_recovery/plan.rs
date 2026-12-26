@@ -144,21 +144,101 @@ fn cloud_root(path: &str) -> bool {
         .any(|p| p.eq_ignore_ascii_case(".chatgpt-projects"))
 }
 
+fn pending_project_ids(state: &Value, host: &str) -> HashSet<String> {
+    let pending = object(&state["app-server-pending-project-deletions-by-host"][host]);
+    let mut blocked: HashSet<String> = pending.keys().cloned().collect();
+    blocked.extend(
+        pending
+            .values()
+            .filter_map(|v| v["projectId"].as_str())
+            .map(str::to_string),
+    );
+    blocked
+}
+
+// Sidebar keys use legacy IDs. A pending deletion can name either that ID
+// or the local app-server ID it maps to.
+pub(in crate::modules) fn local_section_project_ids<'a>(
+    home: &Path,
+    state: &'a Value,
+) -> HashSet<&'a str> {
+    let host = host_key(state, home);
+    let blocked = pending_project_ids(state, &host);
+    let mapping = &state[MAP][&host];
+    let mut ids = HashSet::new();
+    if let Some(projects) = state["local-projects"].as_object() {
+        for (id, project) in projects {
+            if id.trim().is_empty()
+                || !project.is_object()
+                || project
+                    .get("id")
+                    .is_some_and(|v| v.as_str() != Some(id.as_str()))
+                || blocked.contains(id)
+                || mapping[id]
+                    .as_str()
+                    .is_some_and(|native| blocked.contains(native))
+                || cloud(project)
+                || project["rootPaths"]
+                    .as_array()
+                    .into_iter()
+                    .flatten()
+                    .filter_map(Value::as_str)
+                    .any(cloud_root)
+            {
+                continue;
+            }
+            ids.insert(id.as_str());
+        }
+    }
+    ids
+}
+
 fn projectless(state: &Value) -> HashSet<String> {
     let mut result = ids(&state["projectless-thread-ids"]);
-    result.extend(object(&state["thread-projectless-output-directories"]).into_keys());
+    // Output directories and old owner scopes can outlive a move into a project.
+    let mut add_hint = |id: &str| {
+        if state[ASSIGN][id]["projectId"].as_str().is_none() {
+            result.insert(id.to_owned());
+        }
+    };
     if let Some(map) = state.as_object() {
         for (key, value) in map {
             if key.starts_with("electron-owner-value:projectless-thread-ids:") {
-                result.extend(ids(value));
-            } else if key
-                .starts_with("electron-owner-value:thread-projectless-output-directories:")
+                for id in value
+                    .as_array()
+                    .into_iter()
+                    .flatten()
+                    .filter_map(Value::as_str)
+                {
+                    add_hint(id);
+                }
+            } else if key == "thread-projectless-output-directories"
+                || key.starts_with("electron-owner-value:thread-projectless-output-directories:")
             {
-                result.extend(object(value).into_keys());
+                if let Some(directories) = value.as_object() {
+                    for id in directories.keys() {
+                        add_hint(id);
+                    }
+                }
             }
         }
     }
     result
+}
+
+#[test]
+fn projectless_hints_do_not_hide_a_current_assignment_during_repair() {
+    let state = json!({
+        (ASSIGN): {"moved":{"projectKind":"local","projectId":"b"}},
+        "projectless-thread-ids":["removed"],
+        "electron-owner-value:projectless-thread-ids:third":["moved","legacy"],
+        "thread-projectless-output-directories":{"moved":"/old","output":"/tmp"},
+        "electron-owner-value:thread-projectless-output-directories:old":{"moved":"/old"}
+    });
+    assert_eq!(
+        projectless(&state),
+        ids(&json!(["removed", "legacy", "output"]))
+    );
 }
 
 #[derive(Debug)]
@@ -245,6 +325,7 @@ fn catalog_paths(home: &Path, quick: bool) -> Vec<PathBuf> {
 fn catalog_memberships(
     home: &Path,
     quick: bool,
+    deadline: Option<std::time::Instant>,
 ) -> Result<HashMap<String, HashSet<String>>, String> {
     let mut memberships: HashMap<String, HashSet<String>> = HashMap::new();
     for path in catalog_paths(home, quick) {
@@ -252,6 +333,7 @@ fn catalog_memberships(
             continue;
         }
         let db = open(&path, false)?;
+        super::limit_launch_read(&db, deadline)?;
         let columns = super::table_columns(&db, "local_thread_catalog")?;
         if !["thread_id", "host_id", "project_id"]
             .iter()
@@ -304,17 +386,20 @@ pub(super) fn scan_for_repair(
     home: &Path,
     selected: Option<&HashSet<String>>,
     quick: bool,
+    deadline: Option<std::time::Instant>,
 ) -> Result<Option<Plan>, String> {
+    super::check_launch_maintenance_budget(deadline)?;
     if project_database(home)?.is_none() {
         return Ok(None);
     }
-    scan_impl(home, selected, quick, &|p| quick || Path::new(p).is_dir()).map(Some)
+    scan_impl(home, selected, quick, deadline, &|p| quick || Path::new(p).is_dir()).map(Some)
 }
 
 fn scan_impl(
     home: &Path,
     selected: Option<&HashSet<String>>,
     quick: bool,
+    deadline: Option<std::time::Instant>,
     exists: &dyn Fn(&str) -> bool,
 ) -> Result<Plan, String> {
     let before_bytes = read_bytes(&home.join(STATE))?;
@@ -358,10 +443,11 @@ fn scan_impl(
     let old_host = host_key(&old, home);
     let primary = project_database(home)?.ok_or("CODEX_PROJECT_SCHEMA_UNSUPPORTED")?;
     let db = open(&home.join(&primary), false)?;
+    super::limit_launch_read(&db, deadline)?;
     db.execute_batch("BEGIN").map_err(|e| e.to_string())?;
     let db_projects = read_projects(&db)?;
     let db_threads = read_threads(&db, None)?;
-    let catalog_memberships = catalog_memberships(home, quick)?;
+    let catalog_memberships = catalog_memberships(home, quick, deadline)?;
     let project_fingerprint = fingerprint(&db_projects);
     let mut after = before.clone();
     let mut recovered = object(&before["local-projects"]);
@@ -369,17 +455,11 @@ fn scan_impl(
     let mut mapping = object(&before[MAP][&host]);
     let old_mapping = object(&old[MAP][&old_host]);
     let old_projects = object(&old["local-projects"]);
-    let pending = object(&before["app-server-pending-project-deletions-by-host"][&host]);
-    let mut blocked: HashSet<String> = pending.keys().cloned().collect();
-    blocked.extend(
-        pending
-            .values()
-            .filter_map(|v| v["projectId"].as_str())
-            .map(str::to_string),
-    );
+    let blocked = pending_project_ids(&before, &host);
     let mut allowed: BTreeMap<String, String> = BTreeMap::new();
     let mut counts = Counts::default();
     for project in &db_projects {
+        super::check_launch_maintenance_budget(deadline)?;
         let roots: HashSet<_> = project.roots.iter().map(|p| path_key(p)).collect();
         let explicit: Vec<_> = mapping
             .iter()
@@ -516,6 +596,7 @@ fn scan_impl(
     let mut rows = Vec::new();
     let mut migrated = Vec::new();
     for thread in db_threads {
+        super::check_launch_maintenance_budget(deadline)?;
         if !thread.root
             || selected.is_some_and(|ids| !ids.contains(&thread.id))
             || current_projectless.contains(&thread.id)
@@ -666,6 +747,7 @@ fn scan_impl(
             .cloned()
             .unwrap_or_default();
         for id in migrated {
+            super::check_launch_maintenance_budget(deadline)?;
             if !pending.contains(&id) {
                 pending.push(id);
             }
@@ -684,6 +766,7 @@ fn scan_impl(
             continue;
         }
         let db = open(&path, false)?;
+        super::limit_launch_read(&db, deadline)?;
         let cols = super::table_columns(&db, "local_thread_catalog")?;
         if !["thread_id", "host_id", "project_id", "cwd"]
             .iter()

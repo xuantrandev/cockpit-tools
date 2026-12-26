@@ -13,6 +13,7 @@ export interface Account {
     quota?: QuotaData;
     quota_error?: QuotaErrorInfo;
     agy_quota_check?: AgyQuotaCheck;
+    direct_quota?: boolean;
     disabled?: boolean;
     disabled_reason?: string;
     disabled_at?: number;
@@ -39,6 +40,8 @@ export interface TokenData {
     email?: string;
     project_id?: string;
     is_gcp_tos?: boolean;
+    oauth_client_key?: string | null;
+    granted_scopes?: string | null;
     session_id?: string;
 }
 
@@ -61,6 +64,7 @@ export interface QuotaData {
     models: ModelQuota[];
     last_updated: number;
     queried_with_agy?: boolean;
+    quota_unsupported?: boolean;
     quota_data_stale?: boolean;
     quota_summary_stale?: boolean;
     quota_summary_updated_at?: number;
@@ -81,6 +85,8 @@ export interface AgyQuotaCheck {
 
 interface AgyQuotaError {
     reason: string;
+    validation_url?: string;
+    appeal_url?: string;
     detail?: string;
     exit_code?: number;
     cli?: AgyCliDiagnostic;

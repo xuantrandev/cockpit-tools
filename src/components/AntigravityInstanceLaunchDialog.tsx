@@ -87,7 +87,6 @@ export function AntigravityInstanceLaunchDialog({ source, onClose }: Props) {
         <strong title={label}>{label}</strong>
         {accountBadge(account)}
       </div>
-      {isCli && accountId && <p className="client-launch-hint">{t('antigravityLaunch.sharedHint')}</p>}
     </div>;
   }
 
@@ -101,10 +100,14 @@ export function AntigravityInstanceLaunchDialog({ source, onClose }: Props) {
     }
   }
 
+  const desktopAccountId = resolveInstance('antigravity')?.bindAccountId;
+  const desktopAccount = accounts.find((account) => account.id === desktopAccountId);
   const ideInstance = resolveInstance('antigravity_ide');
   return <AntigravityLaunchDialog
     initialClient={source.target}
     accountId={cliAccountId ?? undefined}
+    resolveAccountId={(client) => client === 'cli' ? cliAccountId : resolveInstance(client)?.bindAccountId}
+    desktopGrantedScopes={desktopAccount?.token.granted_scopes}
     ideInstanceId={ideInstance?.id}
     ideInstanceHasBoundAccount={!!ideInstance?.bindAccountId}
     onClose={onClose}

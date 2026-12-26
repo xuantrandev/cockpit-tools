@@ -1,6 +1,6 @@
 // Codex Local Access：Provider gateway model slots, overrides and sidecar management。
 // 通过 include! 保持原 modules::codex_local_access 作用域和私有调用关系。
-fn provider_gateway_api_key_id(account_id: &str) -> String {
+pub(crate) fn provider_gateway_api_key_id(account_id: &str) -> String {
     format!("provider_gateway_{}", account_id)
 }
 
@@ -499,8 +499,8 @@ fn mixed_route_upstream_models(
 /// 该清单只在实例运行时临时写入 profile 的模型目录，与用户是否开启「模型管理」无关，
 /// 因此不会持久改变用户的模型目录设置。
 fn mixed_model_catalog_definitions(
-    routing: &CodexInstanceModelRouting,
-) -> Result<Vec<(String, String)>, String> {
+    routing: &CodexLocalAccessModelRouting,
+) -> Vec<(String, String)> {
     let mut definitions: Vec<(String, String)> = Vec::new();
     let mut seen: HashSet<String> = HashSet::new();
 
@@ -538,21 +538,11 @@ fn mixed_model_catalog_definitions(
         }
     }
 
-    for route in routing.routes.iter().filter(|route| route.enabled) {
-        let namespace = route.namespace.trim();
-        if namespace.is_empty() {
-            continue;
-        }
-        let Some(account) = codex_account::load_account(route.provider_account_id.trim()) else {
-            continue;
-        };
-        let provider_gateway = provider_gateway_for_account(&account)?;
-        let upstream_models = mixed_route_upstream_models(
-            &provider_gateway.upstream_models,
-            route.selected_models.as_deref(),
-            route.extra_models.as_deref(),
-        );
-        for upstream in upstream_models {
+    // Use the same selected models as the running gateway. A second account
+    // discovery here could race a refresh or reintroduce a deselected model.
+    for route in &routing.routes {
+        let namespace = &route.namespace;
+        for upstream in &route.provider_gateway.upstream_models {
             let upstream = upstream.trim();
             if upstream.is_empty() {
                 continue;
@@ -564,7 +554,7 @@ fn mixed_model_catalog_definitions(
         }
     }
 
-    Ok(definitions)
+    definitions
 }
 
 fn provider_gateway_models_for_account(account: &CodexAccount) -> Vec<String> {
@@ -849,7 +839,13 @@ pub(crate) fn build_provider_model_catalog_json(
             let Some(object) = model.as_object_mut() else {
                 continue;
             };
-            if let Some(template) = codex_protocol::deepseek_model_template(&slot.upstream_model) {
+            if !slug.eq_ignore_ascii_case(&slot.upstream_model) {
+                codex_protocol::apply_routed_gpt_instructions(object, &slot.upstream_model);
+            }
+            // The shell identifies the route. Only a known upstream can supply
+            // reasoning levels and their matching default for the picker.
+            if let Some(template) = codex_protocol::known_codex_model_template(&slot.upstream_model)
+            {
                 for field in ["supported_reasoning_levels", "default_reasoning_level"] {
                     object.insert(field.to_string(), template[field].clone());
                 }
@@ -927,6 +923,49 @@ fn should_keep_official_catalog_window(slot: &ProviderGatewayModelSlot) -> bool 
         && is_provider_model_shell_slug(&slot.client_model)
 }
 
+// Match the full ID in the active catalog, never a guessed template or a suffix.
+fn official_catalog_model<'a>(catalog: &'a Value, upstream: &str) -> Option<&'a Value> {
+    catalog["models"].as_array()?.iter().find(|entry| {
+        entry["slug"]
+            .as_str()
+            .is_some_and(|id| id.eq_ignore_ascii_case(upstream.trim()))
+    })
+}
+
+// Shell allocation controls the client ID, not the upstream's context budget.
+fn apply_provider_upstream_context(model: &mut Value, upstream: &str) -> bool {
+    let catalog = crate::modules::codex_model_catalog::snapshot();
+    let Some(template) = official_catalog_model(&catalog, upstream) else {
+        return false;
+    };
+    // An unmapped entry already carries its own metadata, possibly supplied
+    // by a remote Cockpit service with a key-specific context limit.
+    if model["slug"]
+        .as_str()
+        .is_some_and(|id| id.eq_ignore_ascii_case(upstream.trim()))
+        && model["context_window"].as_i64().is_some_and(|n| n > 0)
+    {
+        return true;
+    }
+    let Some(fields) = model.as_object_mut() else {
+        return false;
+    };
+    for field in [
+        "context_window",
+        "max_context_window",
+        "auto_compact_token_limit",
+    ] {
+        fields.insert(field.into(), template[field].clone());
+    }
+    if let Some(percent) = template.get("effective_context_window_percent") {
+        fields.insert("effective_context_window_percent".into(), percent.clone());
+    } else {
+        fields.remove("effective_context_window_percent");
+    }
+    codex_protocol::ensure_model_auto_compact_limit(fields);
+    true
+}
+
 pub(crate) fn decorate_catalog_context_windows(
     catalog_json: &str,
     slots: &[ProviderGatewayModelSlot],
@@ -938,9 +977,7 @@ pub(crate) fn decorate_catalog_context_windows(
     let Some(models) = catalog.get_mut("models").and_then(Value::as_array_mut) else {
         return Ok(catalog_json.to_string());
     };
-    let fallback = default_window
-        .filter(|value| *value > 0)
-        .unwrap_or(FALLBACK_CATALOG_CONTEXT_WINDOW);
+    let default_window = default_window.filter(|value| *value > 0);
     for model in models.iter_mut() {
         let slug = model
             .get("slug")
@@ -958,8 +995,12 @@ pub(crate) fn decorate_catalog_context_windows(
             lookup_explicit_catalog_context_window(slot, explicit).or_else(|| {
                 if should_keep_official_catalog_window(slot) {
                     None
+                } else if let Some(window) = default_window {
+                    Some(window)
+                } else if apply_provider_upstream_context(model, &slot.upstream_model) {
+                    None
                 } else {
-                    Some(fallback)
+                    Some(FALLBACK_CATALOG_CONTEXT_WINDOW)
                 }
             })
         } else {
@@ -1048,7 +1089,9 @@ pub(crate) fn build_official_template_mapped_catalog_json(
     let mut missing = Vec::new();
     for slot in slots {
         let key = slot.upstream_model.trim().to_ascii_lowercase();
-        if let Some(template) = templates.get(&key) {
+        if let Some(template) = templates.get(&key).or_else(|| {
+            codex_protocol::routed_gpt_id(&key).and_then(|upstream| templates.get(upstream))
+        }) {
             let mut entry = template.clone();
             if let Some(object) = entry.as_object_mut() {
                 object.insert("slug".to_string(), Value::String(slot.client_model.clone()));
@@ -1138,68 +1181,7 @@ fn apply_provider_gateway_model_slots(
     collection.suppress_oauth_model_alias = true;
 }
 
-pub(crate) fn provider_gateway_wire_api_for_account(account: &CodexAccount) -> String {
-    if account.auth_mode != CodexAuthMode::Apikey {
-        return "responses".to_string();
-    }
-    if let Some(wire_api) = account
-        .api_wire_api
-        .as_deref()
-        .map(|value| value.trim().to_ascii_lowercase())
-        .filter(|value| matches!(value.as_str(), "responses" | "chat_completions" | "anthropic"))
-    {
-        return wire_api;
-    }
-    let base_url = account
-        .api_base_url
-        .as_deref()
-        .unwrap_or(DEFAULT_OPENAI_RESPONSES_BASE_URL)
-        .trim()
-        .to_ascii_lowercase();
-    if base_url.contains("/chat/completions") {
-        return "chat_completions".to_string();
-    }
-    let host = Url::parse(&base_url)
-        .ok()
-        .and_then(|url| url.host_str().map(|host| host.to_ascii_lowercase()))
-        .unwrap_or_default();
-    let chat_hosts = [
-        "api.deepseek.com",
-        "api.moonshot.cn",
-        "api.siliconflow.cn",
-        "api.siliconflow.com",
-        "open.bigmodel.cn",
-        "api.z.ai",
-        "volces.com",
-        "bytepluses.com",
-        "qianfan.baidubce.com",
-        "dashscope.aliyuncs.com",
-        "api.stepfun.com",
-        "api.stepfun.ai",
-        "modelscope.cn",
-        "api.longcat.chat",
-        "api.mini-max.chat",
-        "api.tbox.cn",
-        "api.mimo.dev",
-        "api.xiaomimimo.com",
-        "token-plan-cn.xiaomimimo.com",
-        "api.novita.ai",
-        "integrate.api.nvidia.com",
-        "runapi.co",
-        "www.relaxycode.com",
-        "cp.compshare.cn",
-        "api.lemondata.cc",
-        "e-flowcode.cc",
-        "cc-api.pipellm.ai",
-        "openrouter.ai",
-        "api.therouter.ai",
-    ];
-    if chat_hosts.iter().any(|pattern| host.contains(pattern)) {
-        "chat_completions".to_string()
-    } else {
-        "responses".to_string()
-    }
-}
+pub(crate) use crate::modules::codex_client_policy::provider_gateway_wire_api_for_account;
 
 /// 官方 DeepSeek 账号判定与账号模块保持一致：只看地址（第三方中转不算官方）。
 fn is_official_deepseek_account(account: &CodexAccount) -> bool {
@@ -1274,6 +1256,7 @@ fn account_requires_responses_compatibility_gateway(account: &CodexAccount) -> b
 }
 
 pub fn account_requires_provider_gateway(account: &CodexAccount) -> bool {
+    if codex_account::acp_source(account).is_some() { return true; }
     if codex_account::account_uses_provider_direct_access(account) {
         return false;
     }
@@ -1328,9 +1311,7 @@ fn is_provider_gateway_eligible_account(account: &CodexAccount) -> bool {
     if codex_account::is_zcode_upstream_provider(account) {
         return true;
     }
-    if codex_account::is_workbuddy_upstream_provider(account) {
-        return true;
-    }
+    if codex_account::acp_source(account).is_some() { return true; }
     account.is_api_key_auth()
         && account
             .openai_api_key
@@ -1343,7 +1324,8 @@ fn collection_uses_provider_gateway_account(
     account_id: &str,
 ) -> bool {
     collection.api_keys.iter().any(|item| {
-        (item.provider_gateway.is_some()
+        (item.workbuddy_delegate.is_some() && item.id == provider_gateway_api_key_id(account_id))
+            || (item.provider_gateway.is_some()
             && item
                 .account_ids
                 .iter()
@@ -1368,9 +1350,6 @@ fn native_provider_for_provider_account(account: &CodexAccount) -> Option<String
     if codex_account::is_zcode_upstream_provider(account) {
         return Some(codex_account::ZCODE_NATIVE_PROVIDER.to_string());
     }
-    if codex_account::is_workbuddy_upstream_provider(account) {
-        return Some(codex_account::WORKBUDDY_NATIVE_PROVIDER.to_string());
-    }
     None
 }
 
@@ -1379,45 +1358,8 @@ include!("codex_local_access_provider_vision.rs");
 fn provider_gateway_for_account(
     account: &CodexAccount,
 ) -> Result<CodexLocalAccessProviderGateway, String> {
-    if codex_account::is_workbuddy_upstream_provider(account) {
-        let source = codex_account::workbuddy_upstream_account(account)
-            .ok_or_else(|| "WorkBuddy 账号还不存在或已删除".to_string())?;
-        if source.access_token.trim().is_empty()
-            || source
-                .expires_at
-                .is_some_and(|expires_at| expires_at <= chrono::Utc::now().timestamp_millis())
-            || source.status.as_deref().is_some_and(|status| {
-                matches!(status, "expired" | "reauth_required" | "reauthorization_required")
-            })
-        {
-            return Err("WorkBuddy 供应商账号缺少可用访问令牌或已过期".to_string());
-        }
-        let upstream_models = provider_gateway_models_for_account(account);
-        if upstream_models.is_empty() {
-            return Err("WorkBuddy 账号还没有可用模型，请先在「模型与能力」中添加".to_string());
-        }
-        let model_capabilities = upstream_models
-            .iter()
-            .map(|model| {
-                (
-                    model.trim().to_lowercase(),
-                    CodexLocalAccessProviderGatewayModelCapability {
-                        supports_vision: false,
-                    },
-                )
-            })
-            .collect::<std::collections::HashMap<_, _>>();
-        return Ok(CodexLocalAccessProviderGateway {
-            auth_scheme: Some("workbuddy_acp".to_string()),
-            base_url: codex_account::WORKBUDDY_ACP_BASE_URL.to_string(),
-            api_key: String::new(),
-            upstream_model: upstream_models.first().cloned().unwrap_or_default(),
-            upstream_models,
-            wire_api: Some("responses".to_string()),
-            supports_vision: false,
-            model_capabilities,
-            vision_routing_model: None,
-        });
+    if codex_account::acp_source(account).is_some() {
+        return Err("ACP_LAUNCH_MODEL_CHANGED".into());
     }
     if let Some(catalog)=remote_catalog_for_account(account) {
         let models=catalog["models"].as_array().cloned().unwrap_or_default();
@@ -1646,7 +1588,6 @@ fn apply_provider_gateway_template_settings(
     collection.active_timeout_preset_id = template.active_timeout_preset_id.clone();
     collection.timeout_presets = template.timeout_presets.clone();
     collection.disable_cooling = template.disable_cooling;
-    collection.restrict_free_accounts = template.restrict_free_accounts;
     collection.debug_logs = template.debug_logs;
     collection.request_payload_logging = template.request_payload_logging;
 }
@@ -1809,10 +1750,17 @@ pub fn validate_mixed_model_routing_config(
     if enabled_count == 0 {
         return Err("混合模型路由至少需要一个已启用的 API 路由".to_string());
     }
+    let mut catalog = routing.catalog.clone();
+    if let Some(edits) = &mut catalog {
+        edits.models = codex_account::normalize_experimental_model_definitions(std::mem::take(
+            &mut edits.models,
+        ))?;
+    }
     Ok(CodexInstanceModelRouting {
         enabled: true,
         version: 1,
         routes: normalized_routes,
+        catalog,
     })
 }
 
@@ -1863,6 +1811,8 @@ fn build_mixed_model_gateway_collection_for_profile(
     collection.api_key = key.clone();
     collection.api_keys.push(CodexLocalAccessApiKey {
         workbuddy_delegate: None,
+        acp_desktop_catalog: None,
+        switch_notice_mode: Default::default(),
         max_reasoning_effort: None,
         id: mixed_model_routing_api_key_id(),
         label: "Mixed Model Routing".to_string(),
@@ -1910,13 +1860,19 @@ fn build_provider_gateway_collection_for_profile(
     (
         CodexLocalAccessCollection,
         String,
-        CodexLocalAccessProviderGateway,
+        Option<CodexLocalAccessProviderGateway>,
     ),
     String,
 > {
     let mut collection = new_empty_local_access_collection()?;
-    if let Some(template) = load_collection_from_disk()? {
-        apply_provider_gateway_template_settings(&mut collection, &template);
+    // A plain ACP conversation has its own catalog, source and client proxy.
+    // Only a selected image service needs the shared image model settings.
+    if codex_account::acp_source(account).is_none()
+        || !account.api_image_generation_account_ids.is_empty()
+    {
+        if let Some(template) = load_collection_from_disk()? {
+            apply_provider_gateway_template_settings(&mut collection, &template);
+        }
     }
 
     collection.enabled = true;
@@ -1990,6 +1946,11 @@ fn build_provider_gateway_collection_for_profile(
         return Err("该供应商账号不符合本地网关使用条件".to_string());
     }
 
+    if codex_account::acp_source(account).is_some() {
+        let key = provider_gateway_profile_api_key(profile_dir, &account.id)?;
+        configure_acp_listener(&mut collection, account, &key)?;
+        return Ok((collection, key, None));
+    }
     let provider_gateway = provider_gateway_for_account(account)?;
     if !is_remote_service {
         let slots = provider_model_slots_for_account(account, &provider_gateway.upstream_models);
@@ -2003,6 +1964,8 @@ fn build_provider_gateway_collection_for_profile(
     let uses_grok_upstream = codex_account::is_grok_upstream_provider(account);
     collection.api_keys.push(CodexLocalAccessApiKey {
         workbuddy_delegate: None,
+        acp_desktop_catalog: None,
+        switch_notice_mode: Default::default(),
         max_reasoning_effort: None,
         id: provider_gateway_api_key_id(&account.id),
         label: format!("Provider Gateway: {}", account.email),
@@ -2051,7 +2014,7 @@ fn build_provider_gateway_collection_for_profile(
             }
         }
     }
-    Ok((collection, key, provider_gateway))
+    Ok((collection, key, Some(provider_gateway)))
 }
 
 fn build_bound_oauth_local_gateway_collection_for_profile(
@@ -2089,6 +2052,8 @@ fn build_bound_oauth_local_gateway_collection_for_profile(
     collection.api_key = key.clone();
     collection.api_keys.push(CodexLocalAccessApiKey {
         workbuddy_delegate: None,
+        acp_desktop_catalog: None,
+        switch_notice_mode: Default::default(),
         max_reasoning_effort: None,
         id: provider_gateway_api_key_id(&account.id),
         label: format!("Bound OAuth Local Gateway: {}", account.email),
@@ -2280,6 +2245,8 @@ fn build_model_provider_gateway_test_collection(
     }
     collection.api_keys.push(CodexLocalAccessApiKey {
         workbuddy_delegate: None,
+        acp_desktop_catalog: None,
+        switch_notice_mode: Default::default(),
         max_reasoning_effort: None,
         id: provider_gateway_test_api_key_id(request),
         label: provider_gateway_test_api_key_label(request),
@@ -2526,11 +2493,19 @@ fn write_provider_gateway_model_catalog_with_templates(
     let content =
         render_provider_gateway_model_catalog(profile_dir, slots, official_catalog_json, account)?;
     let content = codex_account::decorate_managed_model_catalog_for_profile(profile_dir, &content)?;
-    write_string_atomic(
-        &profile_dir.join(CODEX_PROVIDER_MODEL_CATALOG_FILE),
-        &content,
-    )
-    .map_err(|e| format!("写入 Codex 模型目录失败: {}", e))?;
+    let catalog_path = profile_dir.join(CODEX_PROVIDER_MODEL_CATALOG_FILE);
+    write_string_atomic(&catalog_path, &content)
+        .map_err(|e| format!("写入 Codex 模型目录失败: {}", e))?;
+    // A fresh slot mapping must not be rebuilt from its shell slug on startup.
+    if let Err(error) =
+        crate::modules::codex_managed_model_catalog_version::write_managed_catalog_meta(
+            &catalog_path,
+        )
+    {
+        logger::log_codex_api_warn(&format!(
+            "[Codex模型目录] 写入供应商模型目录版本戳失败: {error}"
+        ));
+    }
     invalidate_codex_model_cache(profile_dir)?;
 
     let mut doc = crate::modules::codex_config_format::load_codex_config_doc(&config_path)?;
@@ -2560,16 +2535,34 @@ fn render_provider_gateway_model_catalog(
         return decorate_catalog_context_windows(&raw, slots, &HashMap::new(), default_window);
     };
     let catalog = decorate_account_catalog_context_windows(&raw, slots, account, default_window)?;
-    if native_wire_api(account).ok() != Some(native_contract::WireApi::Chat) {
+    if !account.is_api_key_auth() || native_is_chatgpt_plan_account(account)
+        || codex_account::is_grok_upstream_provider(account)
+        || crate::modules::codex_remote_service::is_known_account(account)
+    {
         return Ok(catalog);
     }
-    // The instance reads its catalog from disk. Match the search capability
-    // advertised for this transport by the native gateway's /models endpoint.
+    crate::modules::codex_provider_tool_search::warm(account);
     let mut catalog: Value =
         serde_json::from_str(&catalog).map_err(|error| format!("解析模型目录失败: {error}"))?;
-    if let Some(models) = catalog["models"].as_array_mut() {
-        for model in models.iter_mut().filter_map(Value::as_object_mut) {
-            model.insert("supports_search_tool".into(), Value::Bool(false));
+    for model in catalog["models"].as_array_mut().into_iter().flatten() {
+        let Some(slug) = model["slug"].as_str() else { continue };
+        let upstream = slots.iter().find(|slot| slot.client_model.eq_ignore_ascii_case(slug))
+            .map_or(slug, |slot| slot.upstream_model.as_str());
+        let declared = (provider_gateway_wire_api_for_account(account) == "responses")
+            .then_some(account.api_responses_tools.as_deref()).flatten();
+        let code_mode = declared == Some("code_mode_only")
+            && codex_protocol::known_codex_model_template(upstream)
+                .is_some_and(|t| t["tool_mode"] == "code_mode_only");
+        if let Some(flag) = matches!(declared, Some("search" | "code_mode_only")).then_some(true)
+            .or_else(|| provider_tool_search(
+            account.api_base_url.as_deref().unwrap_or_default(),
+            account.openai_api_key.as_deref().unwrap_or_default(),
+            account.api_wire_api.as_deref().unwrap_or("responses"), upstream,
+        )) {
+            model["supports_search_tool"] = json!(flag);
+        }
+        if code_mode {
+            model["tool_mode"] = json!("code_mode_only");
         }
     }
     serde_json::to_string_pretty(&catalog).map_err(|error| format!("序列化模型目录失败: {error}"))
@@ -2893,12 +2886,22 @@ pub(crate) async fn activate_provider_gateway_for_dir_with_prepared_oauth(
     let profile_dir = profile_dir.to_path_buf();
     let prepared_oauth = prepared_oauth.cloned();
     let runtime = tokio::runtime::Handle::current();
-    tokio::task::spawn_blocking(move || {
+    codex_account::spawn_profile_write(move || {
         let profile_dir = profile_dir.as_path();
         let account = codex_account::load_account(&account_id)
             .ok_or_else(|| format!("供应商网关账号不存在: {}", account_id))?;
+        let account = if codex_account::acp_source(&account).is_some() {
+            acp_account_for_profile(profile_dir, &account)
+        } else { account };
         let (collection, key, provider_gateway) =
             build_provider_gateway_collection_for_profile(profile_dir, &account)?;
+        let Some(provider_gateway) = provider_gateway else {
+            save_profile_takeover_backup(profile_dir, &key)?;
+            runtime.block_on(write_local_access_profile_credentials(
+                profile_dir, &collection, Some(&key), account.api_provider_name.as_deref(), prepared_oauth.as_ref(),
+            ))?;
+            return write_acp_instance_catalog(profile_dir, &account);
+        };
         let model_slots = provider_model_slots_for_account(&account, &provider_gateway.upstream_models);
         save_profile_takeover_backup(profile_dir, &key)?;
         runtime.block_on(write_provider_gateway_profile_takeover_with_provider_name(
@@ -2949,8 +2952,6 @@ fn provider_gateway_sidecar_parent_pid(persistent_after_host_exit: bool) -> u32 
         std::process::id()
     }
 }
-
-
 
 async fn stop_spawned_provider_gateway_sidecar(
     mut child: Child,
@@ -3288,9 +3289,14 @@ pub(crate) async fn ensure_provider_gateway_for_account(
     // 避免带着冲突端口启动 sidecar 失败后，后续每次尝试都继续失败。
     stop_profile_writer_before_port_reassignment(profile_dir, account_id).await?;
     release_occupied_provider_gateway_profile_port(profile_dir, account_id).await;
+    let scoped;
+    let account = if codex_account::acp_source(account).is_some() {
+        scoped = acp_account_for_profile(profile_dir,account);
+        &scoped
+    } else { account };
     let (collection, key, provider_gateway) =
         build_provider_gateway_collection_for_profile(profile_dir, account)?;
-    let model_slots = provider_model_slots_for_account(account,&provider_gateway.upstream_models);
+    let model_slots = provider_gateway.map(|gateway| provider_model_slots_for_account(account,&gateway.upstream_models)).unwrap_or_default();
     let runtime_key = provider_gateway_runtime_key(profile_dir, account_id);
     let (endpoint, stopped) =
         stop_provider_gateway_runtime_checked(&runtime_key, "configuration_rebuild").await;
@@ -3557,4 +3563,279 @@ pub fn reload_provider_gateway_for_profile_in_background(
             )),
         }
     });
+}
+
+#[cfg(test)]
+mod provider_catalog_reasoning_tests {
+    use super::*;
+
+    const ASTRA: &str = "gpt-6.3-astra";
+
+    fn slot(client: &str, upstream: &str) -> ProviderGatewayModelSlot {
+        ProviderGatewayModelSlot {
+            client_model: client.into(),
+            upstream_model: upstream.into(),
+        }
+    }
+
+    fn render(client: &str, upstream: &str) -> Value {
+        let text = build_provider_model_catalog_json(&[slot(client, upstream)]).unwrap();
+        serde_json::from_str(&text).unwrap()
+    }
+
+    #[test]
+    fn provider_windows_follow_the_upstream_without_changing_the_client_id() {
+        for (client, upstream, window, max) in [
+            (ASTRA, ASTRA, 272_000, 872_000),
+            ("gpt-5.6-luna", ASTRA, 272_000, 872_000),
+            ("gpt-5.6-sol", "gpt-6.2-sol", 500_000, 872_000),
+            ("gpt-5.6-sol", "vendor/gpt-6.3-astra", 128_000, 128_000),
+            ("gpt-5.6-sol", "gpt-6.3-astra-preview", 128_000, 128_000),
+        ] {
+            let slots = [slot(client, upstream)];
+            let raw = build_provider_model_catalog_json(&slots).unwrap();
+            let text =
+                decorate_catalog_context_windows(&raw, &slots, &HashMap::new(), None).unwrap();
+            let catalog: Value = serde_json::from_str(&text).unwrap();
+            let row = &catalog["models"][0];
+            assert_eq!(row["slug"], client);
+            assert_eq!(row["display_name"], upstream);
+            assert_eq!(row["context_window"], window, "{upstream}");
+            assert_eq!(row["max_context_window"], max, "{upstream}");
+            assert_eq!(
+                row["auto_compact_token_limit"],
+                window * 9 / 10,
+                "{upstream}"
+            );
+        }
+    }
+
+    #[test]
+    fn provider_windows_keep_explicit_limits_and_refresh_old_disk_catalog_on_activation() {
+        let profile = tempfile::tempdir().unwrap();
+        let path = profile.path().join(CODEX_PROVIDER_MODEL_CATALOG_FILE);
+        let slots = [slot("gpt-5.6-luna", ASTRA)];
+        let raw = build_provider_model_catalog_json(&slots).unwrap();
+        for (explicit, expected) in [
+            (HashMap::new(), 160_000),
+            (HashMap::from([(ASTRA.to_owned(), 128_000)]), 128_000),
+            (
+                HashMap::from([("gpt-5.6-luna".to_owned(), 200_000)]),
+                200_000,
+            ),
+        ] {
+            let text =
+                decorate_catalog_context_windows(&raw, &slots, &explicit, Some(160_000)).unwrap();
+            let catalog: Value = serde_json::from_str(&text).unwrap();
+            assert_eq!(catalog["models"][0]["context_window"], expected);
+            assert_eq!(
+                catalog["models"][0]["auto_compact_token_limit"],
+                expected * 9 / 10
+            );
+        }
+        let old =
+            decorate_catalog_context_windows(&raw, &slots, &HashMap::new(), Some(128_000)).unwrap();
+        let cache = profile.path().join(CODEX_MODEL_CACHE_FILE);
+        std::fs::write(&cache, &old).unwrap();
+        std::fs::write(&path, old).unwrap();
+        crate::modules::codex_managed_model_catalog_version::write_managed_catalog_meta(&path)
+            .unwrap();
+        for _ in 0..2 {
+            write_provider_gateway_model_catalog(profile.path(), &slots).unwrap();
+            assert!(!cache.exists());
+            let saved: Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+            assert_eq!(saved["models"][0]["context_window"], 272_000);
+            assert_eq!(saved["models"][0]["auto_compact_token_limit"], 244_800);
+            assert!(!codex_account::rebuild_stale_managed_model_catalog(profile.path()).unwrap());
+        }
+    }
+
+    #[test]
+    fn provider_windows_match_the_native_models_endpoint_for_chat_shells() {
+        let mut pool: CodexLocalAccessCollection = serde_json::from_value(json!({
+            "enabled": true, "port": 1455, "apiKey": "fixture", "accountIds": ["chat"],
+            "createdAt": 1, "updatedAt": 1
+        }))
+        .unwrap();
+        let mut account = CodexAccount::new_api_key(
+            "chat".into(),
+            "fixture@example.invalid".into(),
+            "chat-search-test".into(),
+            CodexApiProviderMode::Custom,
+            Some("http://127.0.0.1:1/v1".into()),
+            None,
+            None,
+            vec![ASTRA.into()],
+        );
+        account.api_wire_api = Some("chat_completions".into());
+        let mut key = build_local_access_api_key(None);
+        key.provider_gateway = Some(
+            serde_json::from_value(json!({
+                "apiKey": "chat-search-test", "baseUrl": "http://127.0.0.1:1/v1",
+                "upstreamModel": ASTRA, "wireApi": "chat_completions"
+            }))
+            .unwrap(),
+        );
+        let slots = allocate_provider_model_slots(&account.api_model_catalog);
+        apply_provider_gateway_model_slots(&mut pool, slots.clone());
+        let profile = tempfile::tempdir().unwrap();
+        for (window, search) in [(272_000, false), (272_000, true), (128_000, true)] {
+            crate::modules::codex_provider_tool_search::fixture(
+                "http://127.0.0.1:1/v1", "chat-search-test", "chat_completions",
+                json!({"data":[{"id":ASTRA, "supports_search_tool":search}]}),
+            );
+            if window == 128_000 {
+                account
+                    .api_model_context_windows
+                    .insert(ASTRA.into(), window);
+            }
+            let text =
+                render_provider_gateway_model_catalog(profile.path(), &slots, None, Some(&account))
+                    .unwrap();
+            let disk: Value = serde_json::from_str(&text).unwrap();
+            let live = native_catalog(&pool, Some(&key), std::slice::from_ref(&account)).unwrap();
+            let shell = &slots[0].client_model;
+            let row = live["models"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|m| m["slug"] == shell.as_str())
+                .unwrap();
+            for entry in [row, &disk["models"][0]] {
+                assert_eq!(entry["context_window"], window);
+                assert_eq!(entry["max_context_window"], if window == 272_000 { 872_000 } else { window });
+                assert_eq!(entry["auto_compact_token_limit"], window * 9 / 10);
+                assert_eq!(entry["supports_search_tool"], search);
+            }
+        }
+        account.api_wire_api = Some("responses".into());
+        key.provider_gateway.as_mut().unwrap().wire_api = Some("responses".into());
+        for (setting, supports_search, mode) in [
+            (None, false, "direct"),
+            (Some("search"), true, "direct"),
+            (Some("code_mode_only"), true, "code_mode_only"),
+            (None, false, "direct"),
+        ] {
+            account.api_responses_tools = setting.map(str::to_owned);
+            let disk: Value = serde_json::from_str(
+                &render_provider_gateway_model_catalog(profile.path(), &slots, None, Some(&account)).unwrap()
+            ).unwrap();
+            let live = native_catalog(&pool, Some(&key), std::slice::from_ref(&account)).unwrap();
+            for catalog in [&disk, &live] {
+                let row = catalog["models"].as_array().unwrap().iter()
+                    .find(|row| row["slug"] == slots[0].client_model).unwrap();
+                assert_eq!(row["supports_search_tool"], supports_search);
+                assert_eq!(row["tool_mode"], mode);
+            }
+        }
+    }
+
+    #[test]
+    fn mapped_astra_uses_its_own_reasoning_levels_and_keeps_the_shell() {
+        let template = codex_protocol::known_codex_model_template(ASTRA).unwrap();
+        assert!(template["supported_reasoning_levels"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|level| level["effort"] == "persistent"));
+
+        for client in ["gpt-5.6-luna", "gpt-5.6-terra"] {
+            let catalog = render(client, ASTRA);
+            let model = &catalog["models"][0];
+            assert_eq!(model["slug"], client);
+            assert_eq!(model["display_name"], ASTRA);
+            assert_eq!(model["description"], ASTRA);
+            assert_eq!(model["visibility"], "list");
+            for field in ["supported_reasoning_levels", "default_reasoning_level"] {
+                assert_eq!(model[field], template[field], "{client}: {field}");
+            }
+            let original = render(client, client);
+            for field in ["priority", "context_window", "service_tiers", "tool_mode"] {
+                assert_eq!(model[field], original["models"][0][field], "{field}");
+            }
+            assert_eq!(catalog["models"][1], original["models"][1]);
+        }
+    }
+
+    #[test]
+    fn namespaced_gpt_uses_upstream_instructions_without_changing_the_wire_id() {
+        let upstream = "渠道/gpt-6.3-astra";
+        let astra = codex_protocol::known_codex_model_template(ASTRA).unwrap();
+        let slot = allocate_provider_model_slots(&[upstream.into()]).remove(0);
+        assert_eq!(slot.upstream_model, upstream);
+        for client in [upstream, slot.client_model.as_str()] {
+            let catalog = render(client, upstream);
+            let row = &catalog["models"][0];
+            assert_eq!(row["slug"], client);
+            assert_eq!(row["display_name"], upstream);
+            for field in ["base_instructions", "model_messages"] {
+                assert!(row.get(field) == astra.get(field), "wrong {field} for {client}");
+            }
+        }
+        for other in ["vendor/gpt-6.3-astra-preview", "vendor/nested/gpt-6.3-astra"] {
+            let row = render(other, other);
+            assert!(row["models"][0]["model_messages"] != astra["model_messages"]);
+        }
+    }
+
+    #[test]
+    fn other_upstreams_do_not_inherit_astra_reasoning() {
+        let client = "gpt-5.6-terra";
+        let shell = render(client, client);
+        for upstream in ["gpt-6.3-astra-preview", "vendor/gpt-6.3-astra", "custom"] {
+            let catalog = render(client, upstream);
+            for field in ["supported_reasoning_levels", "default_reasoning_level"] {
+                assert_eq!(catalog["models"][0][field], shell["models"][0][field]);
+            }
+        }
+        let luna = render(client, "gpt-6-luna");
+        let template = codex_protocol::known_codex_model_template("gpt-6-luna").unwrap();
+        assert_eq!(
+            luna["models"][0]["supported_reasoning_levels"],
+            template["supported_reasoning_levels"]
+        );
+    }
+
+    #[test]
+    fn explicit_provider_reasoning_limits_take_precedence() {
+        let client = "gpt-5.6-luna";
+        let levels = json!([{"effort":"high","description":"Provider high"}]);
+        let official = json!({"models":[{
+            "slug": ASTRA, "supported_reasoning_levels": levels,
+            "default_reasoning_level": "high"
+        }]});
+        let text = build_official_template_mapped_catalog_json(
+            &[slot(client, ASTRA)],
+            &official.to_string(),
+        )
+        .unwrap();
+        let catalog: Value = serde_json::from_str(&text).unwrap();
+        let model = &catalog["models"][0];
+        assert_eq!(model["slug"], client);
+        assert_eq!(model["supported_reasoning_levels"], levels);
+        assert_eq!(model["default_reasoning_level"], "high");
+    }
+
+    #[test]
+    fn startup_keeps_the_last_provider_mapping_on_disk() {
+        let profile = tempfile::tempdir().unwrap();
+        for (client, upstream) in [
+            ("gpt-5.6-luna", ASTRA),
+            ("gpt-5.6-terra", ASTRA),
+            ("gpt-5.6-terra", "gpt-6-luna"),
+        ] {
+            write_provider_gateway_model_catalog(profile.path(), &[slot(client, upstream)])
+                .unwrap();
+            assert!(!codex_account::rebuild_stale_managed_model_catalog(profile.path()).unwrap());
+            let file = profile.path().join(CODEX_PROVIDER_MODEL_CATALOG_FILE);
+            let catalog: Value = serde_json::from_slice(&std::fs::read(file).unwrap()).unwrap();
+            let model = &catalog["models"][0];
+            assert_eq!(model["slug"], client);
+            assert_eq!(model["display_name"], upstream);
+            let template = codex_protocol::known_codex_model_template(upstream).unwrap();
+            for field in ["supported_reasoning_levels", "default_reasoning_level"] {
+                assert_eq!(model[field], template[field], "{upstream}: {field}");
+            }
+        }
+    }
 }

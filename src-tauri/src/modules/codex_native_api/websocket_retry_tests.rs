@@ -28,6 +28,7 @@ mod continuation_tests;
 #[derive(Clone)]
 enum Behavior {
     Continuation { error: Value, delayed: bool, business: Option<Value>, always: bool },
+    RoutingHintToolContinuation { allow_initial_previous: bool },
     QuotaGate { metadata: bool, business: Option<Value>, reused: bool, wait_interrupt: bool },
     WaitForInterrupt,
     Success,
@@ -80,6 +81,10 @@ async fn endpoint(state: Arc<Upstream>, headers: HeaderMap, ws: WebSocketUpgrade
         state.requests.lock().unwrap().push((headers.clone(), body.clone()));
         if matches!(state.behavior, Behavior::Continuation { .. }) {
             continuation_tests::serve(&state, &headers, &mut socket, body).await;
+            return;
+        }
+        if let Behavior::RoutingHintToolContinuation { allow_initial_previous } = state.behavior {
+            continuation_tests::serve_routing_hint_tool(&state, &headers, &mut socket, body, allow_initial_previous).await;
             return;
         }
         if matches!(state.behavior,Behavior::Close1009 | Behavior::CreatedThenClose1009) {
@@ -380,10 +385,12 @@ impl Host for RetryHost {
                 }),
             );
             Ok(Route {
+                session_affinity: None,
                 continuity_account_id: None,
                 installation_profile: None,
                 official_authorization_revision: None,
                 official_registration_id: None,
+                client_tool_search: None,
                 official_fallback_registration_id: None,
                 official_fallback_authorization_revision: None,
                 authorization_scope_fingerprint: None,
@@ -519,7 +526,8 @@ impl Fixture {
                     let state = second.clone();
                     move |headers, body| quota_gate_tests::http_endpoint(state.clone(), headers, body)
                 }),
-            );
+            )
+            .layer(axum::extract::DefaultBodyLimit::max(16 * 1024 * 1024));
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let address = listener.local_addr().unwrap();
         let task = tokio::spawn(async move {
@@ -1146,4 +1154,64 @@ async fn websocket_connect_failures_stop_at_network_recovery_cap() {
     assert_eq!(fixture.first.attempts.load(Ordering::SeqCst), 2);
     assert_eq!(fixture.second.attempts.load(Ordering::SeqCst), 0);
     fixture.finish().await;
+}
+
+#[tokio::test]
+async fn switch_notice_websocket_uses_distinct_item_before_terminal() {
+    let fixture = Fixture::start(Behavior::Handshake(429), policy(), false).await;
+    let mut req = format!("ws://{}/v1/responses", fixture.handle.addr)
+        .into_client_request()
+        .unwrap();
+    req.headers_mut()
+        .insert("authorization", HeaderValue::from_static("Bearer local"));
+    req.headers_mut()
+        .insert("user-agent", HeaderValue::from_static("codex_cli_rs"));
+    let (mut socket, _) = tokio_tungstenite::connect_async(req).await.unwrap();
+    socket
+        .send(ClientMessage::Text(request().to_string().into()))
+        .await
+        .unwrap();
+    let mut notices = vec![];
+    loop {
+        let msg = tokio::time::timeout(Duration::from_secs(5), socket.next())
+            .await
+            .unwrap()
+            .unwrap()
+            .unwrap();
+        if let ClientMessage::Text(text) = msg {
+            let event: Value = serde_json::from_str(&text).unwrap();
+            if event["type"] == "response.output_item.done"
+                && event["item"]["phase"] == "commentary"
+            {
+                notices.push(event["item"].clone());
+            }
+            if event["type"] == "response.completed" {
+                assert_eq!(notices.len(), 1, "{event}");
+                assert_eq!(event["response"]["output"][0], notices[0]);
+                break;
+            }
+        }
+    }
+    let _ = socket.close(None).await;
+    fixture.finish().await;
+}
+
+#[tokio::test]
+async fn reasoning_only_websocket_preserves_usage_and_never_replays() {
+    let event = json!({"type":"response.completed","response":{
+        "id":"resp_empty","status":"completed","output":[{"type":"reasoning","summary":[]}],
+        "usage":{"input_tokens":3,"output_tokens":14,"total_tokens":17}
+    }});
+    let fixture = Fixture::start(Behavior::FirstError(event),policy(),false).await;
+    let result = fixture.request(request(),1).await;
+    assert_eq!(result[0]["type"],"response.failed");
+    assert_eq!(result[0]["response"]["error"]["code"],"empty_response_output");
+    assert_eq!(result[0]["response"]["usage"]["output_tokens"],14);
+    assert_eq!(fixture.first.attempts.load(Ordering::SeqCst),1);
+    assert_eq!(fixture.second.attempts.load(Ordering::SeqCst),0);
+    let host = fixture.host.clone();
+    fixture.finish().await;
+    let reports = host.reports.lock().unwrap();
+    assert!(!reports[0].success);
+    assert_eq!(reports[0].usage.as_ref().unwrap()["output_tokens"],14);
 }

@@ -20,6 +20,54 @@ use uuid::Uuid;
 
 pub(crate) const RUN_ARG: &str = "--internal-codex-cli-resume";
 
+#[derive(Debug, PartialEq, Eq)]
+pub(super) enum TerminalLaunch {
+    Plain,
+    Resume,
+    HandledBySwitch,
+}
+
+pub(super) fn terminal_launch(
+    custom_command: Option<&str>,
+    after_switch: bool,
+    read_settings: impl FnOnce() -> Result<ResumeSettings, String>,
+) -> TerminalLaunch {
+    if custom_command.is_some_and(|s| !s.trim().is_empty()) {
+        return TerminalLaunch::Plain;
+    }
+    // A switch already owns continuation dispatch. Never send a second prompt
+    // from its terminal fallback, even if a claim was declined.
+    match read_settings() {
+        Ok(settings) if settings.uses_all_running() => TerminalLaunch::Plain,
+        Ok(settings) if settings.enabled && after_switch => TerminalLaunch::HandledBySwitch,
+        Ok(settings) if settings.enabled => TerminalLaunch::Resume,
+        Ok(_) => TerminalLaunch::Plain,
+        Err(error) => {
+            logger::log_warn(&format!("[Codex CLI] 读取续跑设置失败，仅打开普通终端: {error}"));
+            TerminalLaunch::Plain
+        }
+    }
+}
+
+#[cfg(test)]
+mod cli_launch_tests {
+    use super::*;
+
+    #[test]
+    fn terminal_resumes_only_on_explicit_settings_and_never_replays_after_switch() {
+        for switched in [false, true] {
+            assert_eq!(terminal_launch(None, switched, || Err("database is locked".into())), TerminalLaunch::Plain);
+            assert_eq!(terminal_launch(None, switched, || Ok(ResumeSettings::default())), TerminalLaunch::Plain);
+            assert_eq!(terminal_launch(Some("codex"), switched, || panic!("custom command")), TerminalLaunch::Plain);
+            let desktop = ResumeSettings { enabled: true, target: ResumeTarget::AllRunning, ..Default::default() };
+            assert_eq!(terminal_launch(None, switched, || Ok(desktop)), TerminalLaunch::Plain);
+            let enabled = ResumeSettings { enabled: true, ..Default::default() };
+            assert_eq!(terminal_launch(None, switched, || Ok(enabled)),
+                if switched { TerminalLaunch::HandledBySwitch } else { TerminalLaunch::Resume });
+        }
+    }
+}
+
 pub(crate) fn run_from_terminal(instance: &str, expected_home: &Path) -> Result<i32, String> {
     #[cfg(target_os = "windows")]
     unsafe {
@@ -35,7 +83,7 @@ pub(crate) fn run_from_terminal(instance: &str, expected_home: &Path) -> Result<
 
 async fn run(instance: &str, expected_home: &Path) -> Result<i32, String> {
     let settings = store::get(instance)?;
-    if !settings.enabled {
+    if !settings.enabled || settings.uses_all_running() {
         return Err("此实例的会话续跑已关闭".into());
     }
     let context = resolve_instance_launch_context(instance)?;
@@ -60,7 +108,7 @@ pub(super) async fn start_after_switch(
     expected_home: &Path,
 ) -> Result<bool, String> {
     let settings = store::get(instance)?;
-    if !settings.enabled {
+    if !settings.enabled || settings.uses_all_running() {
         return Ok(false);
     }
     let context = resolve_instance_launch_context(instance)?;
@@ -436,6 +484,7 @@ async fn select_thread(
                 .await
                 .map_err(|error| error.to_string())?;
             let requested = match settings.target {
+                ResumeTarget::AllRunning => None,
                 ResumeTarget::Specific => settings.thread_id,
                 ResumeTarget::PreviousDesktopSession => previous,
                 ResumeTarget::RecentActivity | ResumeTarget::LastCreated => {

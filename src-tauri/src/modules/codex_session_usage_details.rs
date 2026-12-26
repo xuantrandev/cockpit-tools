@@ -303,7 +303,8 @@ fn attach_gateway_request_performance_from_conn(
         "SELECT session_id, timestamp,
                 COALESCE(json_extract(data_json,'$.outputTokens'), 0),
                 json_extract(data_json,'$.firstResponseMs'),
-                json_extract(data_json,'$.outputGenerationMs')
+                json_extract(data_json,'$.outputGenerationMs'),
+                json_extract(data_json,'$.accountId'),json_extract(data_json,'$.acpGenerationMs')
          FROM (
             {indexed_matches}
             SELECT s.client_thread_id AS session_id, s.timestamp, s.data_json, s.dispatched
@@ -334,10 +335,10 @@ fn attach_gateway_request_performance_from_conn(
                 .flatten()
                 .filter(|v| *v > 0)
                 .map(|v| v as u64);
-            let output_generation_ms = row
-                .get::<_, Option<i64>>(4)
-                .ok()
-                .flatten()
+            let output_generation_ms = crate::modules::codex_request_summary::paired_generation_ms(
+                row.get::<_, Option<String>>(5)?.as_deref(),
+                row.get::<_, Option<i64>>(4)?, row.get::<_, Option<i64>>(6)?,
+            )
                 .filter(|v| *v > 0)
                 .map(|v| v as u64);
             Ok((
@@ -389,11 +390,14 @@ fn attach_gateway_request_performance_from_conn(
             let candidate = &mut candidates[idx];
             candidate.used = true;
             row.first_response_ms = candidate.first_response_ms;
-            row.output_generation_ms = candidate.output_generation_ms;
-            row.tokens_per_second = compute_request_tokens_per_second(
-                row.output_tokens,
-                candidate.output_generation_ms,
-            );
+            // A Codex rollout can report just the last inference while the
+            // gateway has a whole ACP prompt. Never divide across scopes.
+            if candidate.output_tokens == row.output_tokens {
+                row.output_generation_ms = candidate.output_generation_ms;
+                row.tokens_per_second = compute_request_tokens_per_second(
+                    row.output_tokens, candidate.output_generation_ms,
+                );
+            }
         }
     }
 }
@@ -429,11 +433,15 @@ fn usage_filter_options(
 > {
     let (conditions, params) = usage_filters(query, false);
     let scope = format!("SELECT * FROM ({source}) {conditions}");
-    let models = format!("SELECT DISTINCT model,model FROM ({scope})");
+    let models = format!(
+        "SELECT model,model FROM ({scope}) GROUP BY model
+         ORDER BY SUM(input_tokens)+SUM(output_tokens) DESC, model"
+    );
     let projects = format!(
         "SELECT COALESCE(p.project_key,''),COALESCE(MAX(p.project_path),'')
          FROM ({scope}) s LEFT JOIN session_usage_projects p USING(file_path)
-         GROUP BY COALESCE(p.project_key,'')"
+         GROUP BY COALESCE(p.project_key,'')
+         ORDER BY SUM(s.input_tokens)+SUM(s.output_tokens) DESC, COALESCE(p.project_key,'')"
     );
     let read = |sql: &str| -> Result<Vec<CodexSessionUsageInstanceOption>, String> {
         let mut stmt = conn.prepare(sql).map_err(|error| error.to_string())?;
@@ -510,6 +518,13 @@ mod codex_session_usage_details_tests {
         assert_eq!(rows[0].first_response_ms, Some(500));
         assert_eq!(rows[0].output_generation_ms, Some(1000));
         assert_eq!(rows[0].tokens_per_second, Some(200.0));
+
+        rows[0].output_tokens = 180;
+        rows[0].output_generation_ms = None;
+        rows[0].tokens_per_second = None;
+        attach_gateway_request_performance_from_conn(&conn, &mut rows);
+        assert_eq!(rows[0].output_generation_ms, None);
+        assert_eq!(rows[0].tokens_per_second, None);
     }
 
     #[test]

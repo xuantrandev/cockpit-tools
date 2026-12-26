@@ -1,6 +1,9 @@
 // Native management and diagnostics share the host's bounded, redacted persistence.
 #[path = "codex_local_access_native_quota_plans.rs"]
 mod official_quota_plans;
+#[path = "codex_local_access_acp_quota.rs"]
+mod acp_pool_quota;
+pub(crate) use acp_pool_quota::injection_member_quota;
 use crate::modules::codex_native_api::diagnostics::{
     DiagnosticContext as NativeDiagnosticContext, ManagementRequest as NativeManagementRequest,
 };
@@ -42,6 +45,11 @@ fn native_diagnostic_detail(
             .into_iter()
             .take(REQUEST_DIAGNOSTICS_MAX_ATTEMPTS)
             .map(|item| CodexLocalAccessRequestAttempt {
+                client_outcome: item.client_outcome,
+                account_quota_note: None,
+                client_reasoning: item.client_reasoning,
+                upstream_reasoning: item.upstream_reasoning,
+                session_affinity: item.session_affinity,
                 image_request: item.image_request,
                 authorization_route: item.authorization_route,
                 service_tier_adaptation: item.service_tier_adaptation,
@@ -136,6 +144,36 @@ fn native_diagnostic_detail(
     };
     detail = normalize_request_diagnostics(detail);
     detail
+}
+
+#[test]
+fn client_outcome_roundtrips_without_payload_capture() {
+    use crate::modules::codex_native_api::diagnostics::{ClientOutcome, DiagnosticAttempt};
+    let mut context = NativeDiagnosticContext::default();
+    context.request_id = "fixture-client-outcome".into();
+    context.started_at_ms = now_ms();
+    context.attempts.push(DiagnosticAttempt {
+        sequence: 1,
+        transport: "http".into(),
+        status: Some(504),
+        client_outcome: Some(ClientOutcome {
+            status: 429,
+            code: "usage_limit_reached".into(),
+            local_rejection: true,
+        }),
+        ..Default::default()
+    });
+    let detail = native_diagnostic_detail(context, false);
+    let id = detail.request_id.clone();
+    let db = Connection::open_in_memory().unwrap();
+    insert_request_diagnostic(&db, detail).unwrap();
+    let saved = read_request_diagnostic(&db, &id).unwrap().unwrap();
+    assert!(saved.payloads.is_empty());
+    assert_eq!(saved.attempts[0].status, Some(504));
+    let final_error = saved.attempts[0].client_outcome.as_ref().unwrap();
+    assert_eq!(final_error.status, 429);
+    assert!(final_error.local_rejection);
+    assert_eq!(final_error.code, "usage_limit_reached");
 }
 
 pub(crate) fn native_rejection_diagnostic(context: NativeDiagnosticContext) -> CodexLocalAccessRequestDetail {
@@ -254,6 +292,20 @@ fn native_management_scope(
     Ok(scope)
 }
 
+async fn reset_native_scheduler_accounts(
+    bridge: &NativeHostBridge,
+    selected: &HashSet<String>,
+) -> Result<(), String> {
+    bridge.cooldowns.lock()
+        .map_err(|_| "Account state is unavailable".to_string())?
+        .retain(|key, _| !selected.contains(&key.account));
+    bridge.bindings.lock().await.remove_accounts(selected);
+    if let Ok(mut clients) = bridge.clients.lock() {
+        clients.retain_accounts(|account| !selected.contains(account));
+    }
+    Ok(())
+}
+
 fn native_scoped_reset_ids(
     scope: &[String],
     requested: Vec<String>,
@@ -338,7 +390,10 @@ async fn native_management(
         }
         NativeManagementRequest::Quota => {
             let collection = bridge.collection().await?;
-            let scope = native_management_scope(&collection, caller)?;
+            // ACP source IDs are not Codex account filenames. Partition only
+            // after applying the caller's key scope and pause state.
+            let (platform_ids, scope): (Vec<_>, Vec<_>) = native_management_scope(&collection, caller)?
+                .into_iter().partition(|id| injection_acp_member(id).is_some());
             let original_accounts = native_load_accounts(scope.clone()).await?;
             let mut official_plans = official_quota_plans::load(&original_accounts).await;
             // The canonical source is already within this key's scope. Display
@@ -379,6 +434,11 @@ async fn native_management(
                 now,
                 &official_plans,
             );
+            if !platform_ids.is_empty() {
+                summary["resumeReady"] = Value::Null;
+                summary["resumeResetAt"] = Value::Null;
+                summary["acpPools"] = Value::Array(acp_pool_quota::summaries(&platform_ids, &cooling).await?);
+            }
             summary["providerQuotas"] = json!(crate::modules::codex_provider_pool_quota::scoped_rows(
                 &scope,
                 &original_accounts,
@@ -408,21 +468,8 @@ async fn native_management(
                     "No matching accounts found",
                 ));
             }
-            bridge
-                .cooldowns
-                .lock()
-                .map_err(|_| {
-                    native_error(503, "service_unavailable", "Account state is unavailable")
-                })?
-                .retain(|key, _| !existing.contains(&key.account));
-            bridge
-                .bindings
-                .lock()
-                .await
-                .retain(|_, (id, _)| !existing.contains(id));
-            if let Ok(mut clients) = bridge.clients.lock() {
-                clients.retain_accounts(|account| !existing.contains(account));
-            }
+            reset_native_scheduler_accounts(bridge, &existing).await
+                .map_err(|error| native_error(503, "service_unavailable", &error))?;
             {
                 let mut runtime = gateway_runtime().lock().await;
                 clear_runtime_account_health(&mut runtime, &selected, false);
@@ -458,6 +505,10 @@ fn native_quota_summary(
     let (mut weekly_capacity, mut hourly_capacity): (Option<i64>, Option<i64>) = (None, None);
     let mut updated_at = 0;
     let mut stale = false;
+    let mut exhausted = 0;
+    let mut ready = false;
+    let mut mixed = false;
+    let mut earliest: Option<i64> = None;
     let mut plans: std::collections::BTreeMap<String, Value> = std::collections::BTreeMap::new();
     // Group only the key-visible channels. A validated official association
     // contributes display metadata, never another account's channel health.
@@ -517,6 +568,7 @@ fn native_quota_summary(
             .or_insert_with(|| json!({"plan":name,"count":0}));
         plan["count"] = json!(plan["count"].as_u64().unwrap_or(0) + 1);
         if api_key {
+            mixed = true;
             continue;
         }
         count += 1;
@@ -588,9 +640,24 @@ fn native_quota_summary(
         included += 1;
         let channel_available = channels.iter().any(|(id, account)| {
             account.is_some_and(|account| {
-                !cooling.contains(*id) && !account.requires_reauth && account.quota_error.is_none()
+                !cooling.contains(*id)
+                    && codex_account::api_account_auth_allows_routing(account)
+                    && account.quota_error.is_none()
             })
         });
+        // Do not infer exhaustion from cooldowns or missing quota. Both windows
+        // must permit a turn, and a reset timestamp alone never triggers a send.
+        if [first, second].into_iter().flatten().any(|(pct, _)| pct == 0) {
+            exhausted += 1;
+            let reset = [
+                (quota.hourly_window_present, quota.hourly_percentage, quota.hourly_reset_time),
+                (quota.weekly_window_present, quota.weekly_percentage, quota.weekly_reset_time),
+            ].into_iter().filter(|(present, pct, _)| *present != Some(false) && *pct == 0)
+                .filter_map(|(_, _, at)| at.filter(|t| *t > now)).max();
+            if let Some(at) = reset { earliest = Some(earliest.map_or(at, |old| old.min(at))); }
+        } else if channel_available {
+            ready = true;
+        }
         if channel_available {
             available += 1;
         } else if channel_cooling {
@@ -637,6 +704,45 @@ fn native_quota_summary(
         response["updatedAt"] = json!(updated_at);
     }
     response["stale"] = json!(stale);
+    if !mixed && !stale && count > 0 && missing == 0 && (ready || exhausted == count) {
+        response["resumeReady"] = json!(ready);
+        response["resumeResetAt"] = json!(earliest);
+    }
     response["plans"] = json!(plans.into_values().collect::<Vec<_>>());
     response
+}
+
+#[test]
+fn quota_resume_requires_fresh_complete_subscription_pool() {
+    let mut account = CodexAccount::new(
+        "a".into(),
+        "fixture@example.invalid".into(),
+        crate::models::codex::CodexTokens {
+            access_token: "fixture".into(),
+            refresh_token: None,
+            id_token: "fixture".into(),
+        },
+    );
+    account.usage_updated_at = Some(1900);
+    account.quota = Some(serde_json::from_value(json!({
+        "hourly_percentage":0, "hourly_window_minutes":10080, "hourly_reset_time":3000,
+        "weekly_percentage":50, "weekly_window_minutes":300
+    })).unwrap());
+    let summary = |accounts: &[CodexAccount], now| {
+        let scope = accounts.iter().map(|account| account.id.clone()).collect::<Vec<_>>();
+        native_quota_summary(&scope, accounts, &HashSet::new(), now, &HashMap::new())
+    };
+    let empty = summary(&[account.clone()], 2000);
+    assert_eq!(empty["resumeReady"], false);
+    assert_eq!(empty["resumeResetAt"], 3000);
+    assert!(summary(&[account.clone()], 3000)["resumeReady"].is_null());
+    let mut other = account.clone();
+    other.id = "b".into();
+    other.quota.as_mut().unwrap().hourly_percentage = 80;
+    assert_eq!(summary(&[account.clone(), other.clone()], 2000)["resumeReady"], true);
+    other.quota = None;
+    assert!(summary(&[account.clone(), other.clone()], 2000)["resumeReady"].is_null());
+    other.auth_mode = CodexAuthMode::Apikey;
+    other.openai_api_key = Some("fixture".into());
+    assert!(summary(&[account, other], 2000)["resumeReady"].is_null());
 }

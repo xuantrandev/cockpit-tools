@@ -220,7 +220,7 @@ export function useCodexAccountsPageController() {
     showAddModal,
     showAddToCodexGroupModal,
     showCodexGroupModal,
-    showExportModal,
+    showExportModal, exportBatch,
     showLocalAccessHealthModal,
     showLocalAccessHideConfirm,
     showLocalAccessModal,
@@ -245,7 +245,6 @@ export function useCodexAccountsPageController() {
     tokenImportProgress,
     tokenInput,
     updateActiveAccountNoteForm,
-    viewMode,
     wakeupPresetManagerSignal,
   } = baseController;
 
@@ -321,6 +320,7 @@ export function useCodexAccountsPageController() {
     oauthLoginIdRef,
     oauthSelectedBrowser,
     oauthMethod,
+    oauthProxySupported,
     oauthProxyEnabled,
     oauthProxyInput,
     oauthProxyReady,
@@ -424,6 +424,7 @@ export function useCodexAccountsPageController() {
     localImportBusy,
     localImportError,
     localImportInstances,
+    openAccountLaunchPreview,
     openLocalAccessOAuthBindingModal,
     openOAuthBindingModal,
     openOAuthBindingQuotaReserveEditor,
@@ -482,6 +483,11 @@ export function useCodexAccountsPageController() {
     stopInstanceGateway,
     restartInstanceGateway,
     localAccessAddressOptions,
+    localAccessMemberAccounts,
+    localAccessHealthAccounts,
+    localAccessAccountPoolHealthSummary,
+    localAccessUnconfirmedAccountIds,
+    localAccessMemberView,
     localAccessModalSelectedIds,
     localAccessQuotaPoolLabels,
     localAccessQuotaPoolSummary,
@@ -865,6 +871,11 @@ export function useCodexAccountsPageController() {
     localImportError,
     localImportInstances,
     localAccessModalMode,
+    localAccessMemberAccounts,
+    localAccessHealthAccounts,
+    localAccessAccountPoolHealthSummary,
+    localAccessUnconfirmedAccountIds,
+    localAccessMemberView,
     localAccessModalSelectedIds,
     localAccessPortKilling,
     localAccessQuotaPoolLabels,
@@ -912,6 +923,7 @@ export function useCodexAccountsPageController() {
     oauthLoginIdRef,
     oauthSelectedBrowser,
     oauthMethod,
+    oauthProxySupported,
     oauthProxyEnabled,
     oauthProxyInput,
     oauthProxyReady,
@@ -1024,6 +1036,10 @@ export function useCodexAccountsPageController() {
     setIncludeExportSensitiveNotes,
     setOauthBindingFilters,
     restoreLaunchPreviewInstanceId,
+    openAccountLaunchPreview,
+    launchPreviewEnvironmentId: accessController.launchPreviewEnvironmentId,
+    launchPreviewCliIntent: accessController.launchPreviewCliIntent,
+    getCodexSwitchOrLaunchBlockedReason: accessController.getCodexSwitchOrLaunchBlockedReason,
     setLaunchPreviewAccount,
     setLaunchPreviewInstanceId,
     setLocalAccessLaunchPreviewOpen,
@@ -1059,7 +1075,7 @@ export function useCodexAccountsPageController() {
     showAddToCodexGroupModal,
     showCodexGroupModal,
     showCustomSortModal,
-    showExportModal,
+    showExportModal, exportBatch,
     showLocalAccessHealthModal,
     showLocalAccessHideConfirm,
     showLocalAccessModal,
@@ -1096,13 +1112,11 @@ export function useCodexAccountsPageController() {
     updateActiveAccountNoteForm,
     updateCodexCliWorkingDir,
     validateOAuthBindingQuotaReserveField,
-    viewMode,
     wakeupPresetManagerSignal,
   };
 }
 
-/** 组合业务 Controller 与独立 View，保持原组件公开调用入口不变。 */
-export function CodexAccountsPage() {
+export function CodexAccountsPage({ active }: { active: boolean }) {
   const controller = useCodexAccountsPageController();
-  return <><CodexAccountsView {...controller} />{controller.portRecoveryDialog}</>;
+  return <><CodexAccountsView {...controller} active={active} />{controller.portRecoveryDialog}</>;
 }

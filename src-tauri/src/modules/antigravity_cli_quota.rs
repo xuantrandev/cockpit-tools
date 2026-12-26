@@ -1,7 +1,8 @@
 use std::fs::{self, File};
 use std::io::{self, Read, Write};
 use std::path::{Path, PathBuf};
-use std::process::{ExitStatus, Stdio};
+use std::process::ExitStatus;
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use serde::{de::DeserializeOwned, Deserialize};
@@ -9,26 +10,23 @@ use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 use tokio::io::{AsyncRead, AsyncReadExt};
 use tokio::process::Command;
-use tokio::sync::Semaphore;
+use tokio::sync::{OnceCell, Semaphore};
 use uuid::Uuid;
 
 use crate::commands::account::cli_launch::{antigravity_cli_proxy_pairs, find_cli};
 use crate::models::account::{AgyCliDiagnostic, AgyProxySource, AgyQuotaError};
 use crate::models::{Account, CreditInfo, QuotaData, TokenData};
 
-use super::t3code_provider_bindings::antigravity_identity::{parse_identity, FORCE_PROFILE_TOKEN};
+use super::antigravity_background::{self, Input};
+use super::antigravity_cli_install::{binary_fingerprint, BinaryFingerprint, VERSION_PROBE_TIMEOUT};
 use super::antigravity_proxy::LaunchProxy;
+use super::t3code_provider_bindings::antigravity_identity::{parse_identity, FORCE_PROFILE_TOKEN};
 
 pub(crate) const MINIMUM_VERSION: (u32, u32, u32) = (1, 5, 22);
 const OUTPUT_LIMIT: u64 = 256 * 1024;
 const INSTALLATION_ID_FILE: &str = "installation_id";
-const REGION_REJECTION: &str = "your current account is not eligible for antigravity, because it is not currently available in your location";
+pub(super) const REGION_REJECTION: &str = "your current account is not eligible for antigravity, because it is not currently available in your location";
 static CLI_SLOTS: Semaphore = Semaphore::const_new(3);
-static OAUTH_SECRET_PATTERN: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| {
-    regex::Regex::new(r"ya29\.[A-Za-z0-9._-]+|1//[A-Za-z0-9._/-]+|eyJ[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+")
-        .expect("valid OAuth diagnostic redaction pattern")
-});
-
 const CREDITS_ARGS: [&str; 6] = [
     "-p",
     "/credits",
@@ -45,12 +43,14 @@ pub(super) enum QuotaError {
     AuthRequired,
     InvalidGrant,
     VerificationRequired,
+    TosViolation,
     SubscriptionRequired,
     RegionIneligible,
     IdentityMismatch,
     Io,
     Timeout,
     UserinfoConnectionClosed,
+    QuotaUnsupported,
     UnsupportedResponse,
     Failed,
 }
@@ -62,6 +62,7 @@ impl QuotaError {
             Self::CliOutdated => "ANTIGRAVITY_QUOTA_CLI_OUTDATED",
             Self::AuthRequired => "ANTIGRAVITY_QUOTA_AUTH_REQUIRED",
             Self::InvalidGrant => "invalid_grant",
+            Self::TosViolation => "TOS_VIOLATION",
             Self::VerificationRequired => "VALIDATION_REQUIRED",
             Self::SubscriptionRequired => "SUBSCRIPTION_REQUIRED",
             Self::RegionIneligible => "ANTIGRAVITY_QUOTA_CLI_REGION_INELIGIBLE",
@@ -69,6 +70,7 @@ impl QuotaError {
             Self::Io => "ANTIGRAVITY_QUOTA_CLI_IO",
             Self::Timeout => "ANTIGRAVITY_QUOTA_CLI_TIMEOUT",
             Self::UserinfoConnectionClosed => "ANTIGRAVITY_QUOTA_CLI_USERINFO_CONNECTION_CLOSED",
+            Self::QuotaUnsupported => "ANTIGRAVITY_QUOTA_UNSUPPORTED",
             Self::UnsupportedResponse => "ANTIGRAVITY_QUOTA_CLI_INVALID_RESPONSE",
             Self::Failed => "ANTIGRAVITY_QUOTA_CLI_FAILED",
         }
@@ -80,6 +82,8 @@ impl From<QuotaError> for AgyQuotaError {
         Self {
             reason: kind.code().to_owned(),
             detail: None,
+            validation_url: None,
+            appeal_url: None,
             exit_code: None,
             cli: None,
         }
@@ -152,10 +156,6 @@ pub(crate) fn parse_cli_version(bytes: &[u8]) -> Option<(String, (u32, u32, u32)
     Some((format!("{major}.{minor}.{patch}"), (major, minor, patch)))
 }
 
-pub(crate) fn version_compatible(bytes: &[u8]) -> bool {
-    parse_cli_version(bytes).is_some_and(|(_, current)| current >= MINIMUM_VERSION)
-}
-
 fn command_data<T: DeserializeOwned>(
     bytes: &[u8],
     stderr: &[u8],
@@ -172,33 +172,56 @@ fn command_data<T: DeserializeOwned>(
                 .unwrap_or_default();
             let stderr = String::from_utf8_lossy(stderr);
             let message = format!("{error}\n{stderr}").to_ascii_lowercase();
-            return Err(if message.contains("invalid_grant") {
-                QuotaError::InvalidGrant
-            } else if message.contains("validation_required")
-                || message.contains("verify your account")
-            {
-                QuotaError::VerificationRequired
-            } else if message.contains("subscription_required")
-                || message.contains("subscription required")
-            {
-                QuotaError::SubscriptionRequired
-            } else if message.contains(REGION_REJECTION) {
-                QuotaError::RegionIneligible
-            } else if message.contains("authentication required")
-                || message.contains("not authenticated")
-                || message.contains("you are not logged into antigravity")
-            {
-                QuotaError::AuthRequired
-            } else if !success && message.lines().any(|line| {
-                line.contains("https://www.googleapis.com/oauth2/v2/userinfo")
-                    && line.trim_end().ends_with(": eof")
-            }) {
-                QuotaError::UserinfoConnectionClosed
-            } else if success {
-                QuotaError::UnsupportedResponse
-            } else {
-                QuotaError::Failed
-            });
+            return Err(
+                if super::quota::is_tos_denial(&message)
+                    || message
+                        .contains("your account is blocked due to a terms of service violation")
+                {
+                    QuotaError::TosViolation
+                } else if message.contains("invalid_grant") {
+                    QuotaError::InvalidGrant
+                } else if message.contains("validation_required")
+                    || message.contains("verify your account")
+                    || message.contains("verification required.")
+                    || message.contains("account verification is required")
+                    || message.contains("verify: https://")
+                    || message.contains("verify account: https://")
+                {
+                    QuotaError::VerificationRequired
+                } else if message.contains("subscription_required")
+                    || message.contains("subscription required")
+                {
+                    QuotaError::SubscriptionRequired
+                } else if message.contains(REGION_REJECTION) {
+                    QuotaError::RegionIneligible
+                } else if message.contains("authentication required")
+                    || message.contains("not authenticated")
+                    || message.contains("you are not logged into antigravity")
+                {
+                    QuotaError::AuthRequired
+                } else if !success
+                    && message.lines().any(|line| {
+                        line.contains("https://www.googleapis.com/oauth2/v2/userinfo")
+                            && line.trim_end().ends_with(": eof")
+                    })
+                {
+                    QuotaError::UserinfoConnectionClosed
+                } else if (message.contains("not supported")
+                    || message.contains("not available for")
+                    || message.contains("unsupported"))
+                    && (message.contains("usage")
+                        || message.contains("quota")
+                        || message.contains("enterprise")
+                        || message.contains("workspace")
+                        || message.contains("team"))
+                {
+                    QuotaError::QuotaUnsupported
+                } else if success {
+                    QuotaError::UnsupportedResponse
+                } else {
+                    QuotaError::Failed
+                },
+            );
         }
     };
     payload
@@ -216,47 +239,38 @@ fn command_failure(
     token: &TokenData,
     proxy_url: Option<&str>,
 ) -> AgyQuotaError {
-    let stderr = String::from_utf8_lossy(stderr);
-    let payload = serde_json::from_slice::<CliOutput<Value>>(stdout).ok();
-    let mut lines = stderr.lines().rev().map(str::trim);
-    let region_detail = (kind == QuotaError::RegionIneligible)
+    use super::antigravity_cli_error::CliError;
+    let secrets = [
+        token.access_token.as_str(),
+        token.refresh_token.as_str(),
+        token.id_token.as_deref().unwrap_or_default(),
+        proxy_url.unwrap_or_default(),
+    ];
+    let stderr_text = String::from_utf8_lossy(stderr);
+    let region = (kind == QuotaError::RegionIneligible)
         .then(|| {
-            lines
-                .clone()
+            stderr_text
+                .lines()
+                .rev()
                 .find(|line| line.to_ascii_lowercase().contains(REGION_REJECTION))
         })
         .flatten();
-    let detail = region_detail
+    let failure = region
+        .map(|line| CliError::parse(line, &secrets))
+        .or_else(|| CliError::from_output(stdout, stderr, &secrets))
         .or_else(|| {
-            lines
-                .clone()
-                .find(|line| line.starts_with("Error:") || line.starts_with("AGY_ERROR:"))
+            stderr_text
+                .lines()
+                .rev()
+                .find(|line| !line.trim().is_empty())
+                .map(|line| CliError::parse(line, &secrets))
         })
-        .or_else(|| payload.as_ref()?.error.as_deref())
-        .or_else(|| lines.find(|line| !line.is_empty()))
-        .map(|detail| {
-            let mut safe = detail.to_owned();
-            for secret in [
-                Some(token.access_token.as_str()),
-                Some(token.refresh_token.as_str()),
-                token.id_token.as_deref(),
-                proxy_url,
-            ]
-            .into_iter()
-            .flatten()
-            .filter(|secret| !secret.is_empty())
-            {
-                safe = safe.replace(secret, "[REDACTED]");
-            }
-            OAUTH_SECRET_PATTERN
-                .replace_all(&safe, "[REDACTED]")
-                .chars()
-                .take(1200)
-                .collect()
-        });
+        .unwrap_or_default();
     AgyQuotaError {
         reason: kind.code().to_owned(),
-        detail,
+        detail: (!failure.message.is_empty()).then_some(failure.message),
+        validation_url: failure.validation_url,
+        appeal_url: failure.appeal_url,
         exit_code,
         cli: None,
     }
@@ -297,25 +311,12 @@ fn normalize_usage(bytes: &[u8], stderr: &[u8], success: bool) -> Result<QuotaDa
         })
         .collect();
     if groups.is_empty() {
-        return Err(QuotaError::UnsupportedResponse);
+        return Err(QuotaError::QuotaUnsupported);
     }
     let summary = json!({"groups": groups});
     super::quota::quota_data_from_composer_snapshot(Some(&summary), None)
         .map(|snapshot| snapshot.quota)
         .ok_or(QuotaError::UnsupportedResponse)
-}
-
-pub(super) async fn fill_missing_subscription_tier(
-    quota: &mut QuotaData,
-    read_tier: impl std::future::Future<Output = Result<Option<String>, String>>,
-) -> Result<(), String> {
-    if quota.subscription_tier.as_deref().map(str::trim).is_some_and(|tier| {
-        !tier.is_empty() && !tier.eq_ignore_ascii_case("unknown")
-    }) {
-        return Ok(());
-    }
-    quota.subscription_tier = read_tier.await?;
-    Ok(())
 }
 
 fn cli_profile(home: &Path) -> PathBuf {
@@ -401,10 +402,6 @@ fn write_account_profile(
     account: &Account,
 ) -> Result<(), QuotaError> {
     let profile = cli_profile(root);
-    let payload = super::antigravity_credential::build_antigravity_credential_payload(account)
-        .map_err(|_| QuotaError::Io)?;
-    let mut payload: Value = serde_json::from_str(&payload).map_err(|_| QuotaError::Io)?;
-    payload["id_token_email"] = json!(account.email);
     fs::create_dir_all(&profile).map_err(|_| QuotaError::Io)?;
     // Keep the CLI installation stable without persisting credentials, logs, or CLI caches.
     let installation_id =
@@ -414,12 +411,8 @@ fn write_account_profile(
         installation_id.to_string(),
     )
     .map_err(|_| QuotaError::Io)?;
-    let mut file = tempfile::NamedTempFile::new_in(&profile).map_err(|_| QuotaError::Io)?;
-    file.write_all(payload.to_string().as_bytes())
-        .map_err(|_| QuotaError::Io)?;
-    file.persist(profile.join("antigravity-oauth-token"))
-        .map_err(|_| QuotaError::Io)?;
-    Ok(())
+    super::antigravity_credential::write_cli_profile_token(&profile, account)
+        .map_err(|_| QuotaError::Io)
 }
 
 fn verify_profile(path: &Path, email: &str) -> Result<(), QuotaError> {
@@ -437,7 +430,12 @@ fn verify_profile(path: &Path, email: &str) -> Result<(), QuotaError> {
 }
 
 fn read_renewed_token(path: &Path, stored: &TokenData) -> Option<TokenData> {
-    let file = File::open(path.join("antigravity-oauth-token")).ok()?;
+    let filename = if stored.is_unified_oauth() {
+        super::antigravity_credential::CLI_UNIFIED_TOKEN_FILE
+    } else {
+        super::antigravity_credential::CLI_TOKEN_FILE
+    };
+    let file = File::open(path.join(filename)).ok()?;
     let payload: Value = serde_json::from_reader(file.take(OUTPUT_LIMIT)).ok()?;
     let token = payload.get("token")?;
     let expiry = chrono::DateTime::parse_from_rfc3339(token.get("expiry")?.as_str()?)
@@ -469,7 +467,7 @@ fn read_renewed_token(path: &Path, stored: &TokenData) -> Option<TokenData> {
 }
 
 fn command(binary: &Path, home: &Path) -> Result<Command, QuotaError> {
-    let mut command = super::antigravity_background::command(binary).map_err(|_| QuotaError::Io)?;
+    let mut command = antigravity_background::command(binary).map_err(|_| QuotaError::Io)?;
     command
         .current_dir(home)
         .env("HOME", home)
@@ -486,11 +484,7 @@ fn command(binary: &Path, home: &Path) -> Result<Command, QuotaError> {
         .env_remove("GOOGLE_APPLICATION_CREDENTIALS")
         .env_remove("AGY_ADC_AUTH")
         .env_remove("GOOGLE_GEMINI_BASE_URL")
-        .env_remove("CLOUD_CODE_URL")
-        .stdin(Stdio::null())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .kill_on_drop(true);
+        .env_remove("CLOUD_CODE_URL");
     Ok(command)
 }
 
@@ -506,19 +500,59 @@ async fn read_output(pipe: impl AsyncRead + Unpin) -> std::io::Result<Vec<u8>> {
     Ok(bytes)
 }
 
-async fn run(
-    command: &mut Command,
+pub(super) async fn run(
+    command: Command,
     timeout: Duration,
 ) -> Result<(ExitStatus, Vec<u8>, Vec<u8>), QuotaError> {
-    let mut child = command.spawn().map_err(|_| QuotaError::Io)?;
-    let stdout = child.stdout.take().ok_or(QuotaError::Io)?;
-    let stderr = child.stderr.take().ok_or(QuotaError::Io)?;
     tokio::time::timeout(timeout, async {
+        let child = antigravity_background::spawn(command, Input::Null).await?;
+        #[cfg(not(unix))]
+        let mut child = child;
+        #[cfg(unix)]
+        let mut owner = super::antigravity_background::ProbeChild::new(child);
+        #[cfg(unix)]
+        let child = owner.child();
+        let stdout = child.stdout.take().ok_or(io::ErrorKind::BrokenPipe)?;
+        let stderr = child.stderr.take().ok_or(io::ErrorKind::BrokenPipe)?;
         tokio::try_join!(child.wait(), read_output(stdout), read_output(stderr))
     })
     .await
     .map_err(|_| QuotaError::Timeout)?
     .map_err(|_| QuotaError::Io)
+}
+
+pub(super) async fn profile_command(
+    account: Account,
+) -> Result<(tempfile::TempDir, Command), String> {
+    let binary = super::antigravity_unified_oauth::resolve_unified_cli().await?;
+    let proxy = super::antigravity_proxy::launch_proxy(&account.id).await?;
+    let home = tokio::task::spawn_blocking(move || {
+        let home = create_profile_home().map_err(|_| QuotaError::Io.code())?;
+        let data = super::account::get_data_dir()?;
+        write_account_profile(home.path(), &data, &account).map_err(|e| e.code())?;
+        Ok::<_, String>(home)
+    })
+    .await
+    .map_err(|e| e.to_string())??;
+    let mut cmd = command(&binary, home.path()).map_err(|e| e.code())?;
+    cmd.envs(antigravity_cli_proxy_pairs(&proxy).into_iter().flatten());
+    Ok((home, cmd))
+}
+
+pub(super) async fn list_models(account: Account) -> Result<Vec<u8>, String> {
+    let _slot = CLI_SLOTS
+        .acquire()
+        .await
+        .map_err(|_| QuotaError::Io.code())?;
+    let (_home, mut cmd) = profile_command(account).await?;
+    cmd.arg("models");
+    let (status, stdout, _) = run(cmd, Duration::from_secs(25))
+        .await
+        .map_err(|e| e.code())?;
+    if !status.success() {
+        return Err("WAKEUP_ACP_PROCESS_FAILED".into());
+    }
+    Ok(stdout)
 }
 
 pub(super) async fn fetch(
@@ -549,36 +583,115 @@ pub(super) async fn fetch(
         })
 }
 
+type CliVersion = (String, (u32, u32, u32));
+
+// Share only the version of the current executable. No lock spans a process
+// launch, and a failed or cancelled probe leaves the cell uninitialized.
+fn version_probe(binary: &Path) -> Arc<OnceCell<CliVersion>> {
+    // The wrapper can remain unchanged when its target CLI is upgraded.
+    #[cfg(windows)]
+    if binary.extension().and_then(|e| e.to_str())
+        .is_some_and(|e| e.eq_ignore_ascii_case("bat") || e.eq_ignore_ascii_case("cmd"))
+    {
+        return Arc::default();
+    }
+    static LAST: Mutex<Option<(BinaryFingerprint, Arc<OnceCell<CliVersion>>)>> = Mutex::new(None);
+    let Some(file) = binary_fingerprint(binary).filter(|file| file.modified.is_some()) else {
+        return Arc::default();
+    };
+    let mut last = LAST.lock().unwrap_or_else(|error| error.into_inner());
+    if let Some((cached, probe)) = last.as_ref() {
+        if *cached == file {
+            return probe.clone();
+        }
+    }
+    let probe = Arc::new(OnceCell::new());
+    *last = Some((file, probe.clone()));
+    probe
+}
+
+// Check the version before writing credentials. The quota and unified-login
+// paths share the same executable probe but enforce different minimum versions.
+async fn read_cli_version(
+    binary: &Path,
+    home: &Path,
+    timeout: Duration,
+    diagnostic: Option<(&TokenData, &mut Option<String>)>,
+) -> Result<CliVersion, AgyQuotaError> {
+    let mut probe = command(binary, home)?;
+    probe.arg("--version");
+    let (status, stdout, stderr) = run(probe, timeout).await?;
+    let parsed = parse_cli_version(&stdout).or_else(|| parse_cli_version(&stderr));
+    if !status.success() {
+        if let Some((token, cli_version)) = diagnostic {
+            *cli_version = parsed.map(|(text, _)| text);
+            return Err(command_failure(
+                QuotaError::Io,
+                status.code(),
+                &stdout,
+                &stderr,
+                token,
+                None,
+            ));
+        }
+        return Err(QuotaError::Failed.into());
+    }
+    parsed.ok_or_else(|| QuotaError::UnsupportedResponse.into())
+}
+
+pub(super) async fn installed_cli_version(binary: &Path) -> Result<CliVersion, String> {
+    let executable = binary.to_owned();
+    let cell = tokio::task::spawn_blocking(move || version_probe(&executable))
+        .await
+        .map_err(|_| "ANTIGRAVITY_CLI_PROBE_IO")?;
+    cell.get_or_try_init(|| async {
+        let home = tokio::task::spawn_blocking(create_profile_home)
+            .await
+            .map_err(|_| QuotaError::Io)?
+            .map_err(|_| QuotaError::Io)?;
+        read_cli_version(binary, home.path(), VERSION_PROBE_TIMEOUT, None).await
+    })
+    .await
+    .cloned()
+    .map_err(|error| {
+        match error.reason.as_str() {
+            "ANTIGRAVITY_QUOTA_CLI_TIMEOUT" => "ANTIGRAVITY_CLI_PROBE_TIMEOUT",
+            "ANTIGRAVITY_QUOTA_CLI_INVALID_RESPONSE" => "ANTIGRAVITY_CLI_PROBE_INVALID_VERSION",
+            "ANTIGRAVITY_QUOTA_CLI_FAILED" => "ANTIGRAVITY_CLI_PROBE_FAILED",
+            _ => "ANTIGRAVITY_CLI_PROBE_IO",
+        }
+        .to_owned()
+    })
+}
+
 async fn fetch_with_cli(
     account: &Account,
     binary: &Path,
     proxy: Option<Vec<(String, String)>>,
     cli_version: &mut Option<String>,
 ) -> Result<QuotaSnapshot, AgyQuotaError> {
-    let home = tokio::task::spawn_blocking(create_profile_home)
-        .await
-        .map_err(|_| QuotaError::Io)?
-        .map_err(|error| AgyQuotaError {
-            detail: Some(error.to_string()),
-            ..QuotaError::Io.into()
-        })?;
-    let (status, version, stderr) = run(
-        command(binary, home.path())?.arg("--version"),
-        Duration::from_secs(4),
-    )
-    .await?;
-    *cli_version = parse_cli_version(&version).map(|(version, _)| version);
-    if !status.success() {
-        return Err(command_failure(
-            QuotaError::Io,
-            status.code(),
-            &version,
-            &stderr,
-            &account.token,
-            None,
-        ));
-    }
-    if !version_compatible(&version) {
+    let executable = binary.to_owned();
+    let (home, version) = tokio::task::spawn_blocking(move || {
+        create_profile_home().map(|home| (home, version_probe(&executable)))
+    })
+    .await
+    .map_err(|_| QuotaError::Io)?
+    .map_err(|error| AgyQuotaError {
+        detail: Some(error.to_string()),
+        ..QuotaError::Io.into()
+    })?;
+    let (text, current) = version
+        .get_or_try_init(|| {
+            read_cli_version(
+                binary, home.path(), VERSION_PROBE_TIMEOUT, Some((&account.token, cli_version)),
+            )
+        })
+        .await?;
+    *cli_version = Some(text.clone());
+    if *current < MINIMUM_VERSION
+        || (account.token.is_unified_oauth()
+            && *current < super::antigravity_unified_oauth::UNIFIED_LOGIN_MIN_VERSION)
+    {
         return Err(QuotaError::CliOutdated.into());
     }
     if account.pending_oauth || account.token.refresh_token.trim().is_empty() {
@@ -601,7 +714,7 @@ async fn fetch_with_cli(
     usage
         .args(["usage", "--json"])
         .envs(proxy.iter().flatten().cloned());
-    let (status, stdout, stderr) = run(&mut usage, Duration::from_secs(30)).await?;
+    let (status, stdout, stderr) = run(usage, Duration::from_secs(30)).await?;
     let mut quota = normalize_usage(&stdout, &stderr, status.success()).map_err(|kind| {
         command_failure(
             kind,
@@ -626,7 +739,7 @@ async fn fetch_with_cli(
     let balance = async {
         let mut credits = command(binary, home.path())?;
         credits.args(CREDITS_ARGS).envs(proxy.into_iter().flatten());
-        let (status, stdout, stderr) = run(&mut credits, Duration::from_secs(12)).await?;
+        let (status, stdout, stderr) = run(credits, Duration::from_secs(12)).await?;
         let balance = command_data::<CreditsData>(&stdout, &stderr, status.success(), "credits")?;
         let profile = cli_profile(home.path());
         let email = account.email.clone();
@@ -656,7 +769,92 @@ async fn fetch_with_cli(
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn explicit_service_denial_is_not_a_generic_cli_error() {
+        let text = b"This service has been disabled in this account for violation of Terms of Service.";
+        assert!(matches!(command_data::<CreditsData>(b"", text, false, "credits"), Err(QuotaError::TosViolation)));
+        assert!(!matches!(command_data::<CreditsData>(b"", b"Permission denied", false, "credits"), Err(QuotaError::TosViolation)));
+    }
+
     use super::*;
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn quota_probes_share_only_successful_versions_of_the_same_binary() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tempfile::tempdir().unwrap();
+        let binary = dir.path().join("agy");
+        fs::write(
+            &binary,
+            r#"#!/bin/sh
+test "$1" = --version || exit 2
+echo probe >> "$0.calls"
+if [ ! -f "$0.ready" ]; then exit 1; fi
+echo 1.5.29
+"#,
+        )
+        .unwrap();
+        fs::set_permissions(&binary, fs::Permissions::from_mode(0o755)).unwrap();
+        let probe = |path: PathBuf| async move {
+            // Stop at the existing auth check. No quota or account storage is accessed.
+            let account = Account::new(
+                "version-only".into(),
+                "probe@example.invalid".into(),
+                TokenData::new(String::new(), String::new(), 0, None, None, None),
+            );
+            let mut version = None;
+            let err = fetch_with_cli(&account, &path, None, &mut version)
+                .await
+                .err()
+                .unwrap();
+            (err.reason, version)
+        };
+        assert_eq!(probe(binary.clone()).await.0, QuotaError::Io.code());
+        fs::write(binary.with_extension("ready"), "").unwrap();
+        let expected = (
+            QuotaError::AuthRequired.code().to_owned(),
+            Some("1.5.29".to_owned()),
+        );
+        let (a, b) = tokio::join!(probe(binary.clone()), probe(binary.clone()));
+        assert_eq!(a, expected);
+        assert_eq!(b, expected);
+        assert_eq!(probe(binary.clone()).await, expected);
+        assert_eq!(installed_cli_version(&binary).await.unwrap().1, (1, 5, 29));
+        assert_eq!(
+            fs::read_to_string(binary.with_extension("calls"))
+                .unwrap()
+                .lines()
+                .count(),
+            2
+        );
+
+        fs::write(&binary, "#!/bin/sh\necho 1.5.30\n").unwrap();
+        assert_eq!(probe(binary.clone()).await.1.as_deref(), Some("1.5.30"));
+        fs::write(&binary, "#!/bin/sh\necho 1.5.21\n").unwrap();
+        File::options()
+            .write(true)
+            .open(&binary)
+            .unwrap()
+            .set_modified(std::time::SystemTime::UNIX_EPOCH + Duration::from_secs(60))
+            .unwrap();
+        assert_eq!(probe(binary.clone()).await.0, QuotaError::CliOutdated.code());
+        fs::write(&binary, "#!/bin/sh\necho unrecognized\n").unwrap();
+        assert_eq!(
+            installed_cli_version(&binary).await.unwrap_err(),
+            "ANTIGRAVITY_CLI_PROBE_INVALID_VERSION"
+        );
+        assert_eq!(probe(binary.clone()).await.0, QuotaError::UnsupportedResponse.code());
+        fs::write(&binary, "#!/bin/sh\nexit 1\n").unwrap();
+        assert_eq!(
+            installed_cli_version(&binary).await.unwrap_err(),
+            "ANTIGRAVITY_CLI_PROBE_FAILED"
+        );
+        // Slow Windows cold starts observed in #3865 exceeded the old four-second limit.
+        fs::write(&binary, "#!/bin/sh\nsleep 4.2\necho 1.6.1 >&2\n").unwrap();
+        let (oauth, quota) = tokio::join!(installed_cli_version(&binary), probe(binary.clone()));
+        assert_eq!(oauth.unwrap().1, (1, 6, 1));
+        assert_eq!(quota.1.as_deref(), Some("1.6.1"));
+    }
 
     #[test]
     fn quota_command_disables_cli_auto_update() {
@@ -795,32 +993,11 @@ mod tests {
         assert_eq!(windows[1].summary_exhausted, Some(true));
     }
 
-    #[tokio::test]
-    async fn successful_cli_usage_fills_missing_subscription_without_replacing_quota() {
-        let payload = json!({
-            "status": "SUCCESS",
-            "command": {"name": "usage", "data": {"description": "Quota", "groups": [
-                {"name": "Gemini", "buckets": [{"id": "gemini-5h", "window": "5h", "remaining_fraction": 0.75}]}
-            ]}}
-        });
-        let mut quota = normalize_usage(payload.to_string().as_bytes(), b"", true).unwrap();
-        assert_eq!(quota.subscription_tier, None);
-
-        assert!(fill_missing_subscription_tier(&mut quota, async { Err("timeout".into()) }).await.is_err());
-        assert_eq!(quota.subscription_tier, None);
-
-        fill_missing_subscription_tier(&mut quota, async { Ok(Some("G1_ULTRA_LITE_TIER".into())) }).await.unwrap();
-        assert_eq!(quota.subscription_tier.as_deref(), Some("G1_ULTRA_LITE_TIER"));
-        assert_eq!(quota.quota_summary_groups.as_ref().unwrap()[0].windows[0].percentage, 75);
-
-        fill_missing_subscription_tier(&mut quota, async { panic!("known tiers do not make another request") }).await.unwrap();
-    }
-
     #[test]
     fn requires_the_usage_command_and_a_compatible_cli() {
-        assert!(version_compatible(b"1.5.22\n"));
-        assert!(version_compatible(b"2.0.0"));
-        assert!(!version_compatible(b"1.5.21"));
+        assert_eq!(parse_cli_version(b"1.5.22\n").unwrap().1, MINIMUM_VERSION);
+        assert!(parse_cli_version(b"2.0.0").unwrap().1 > MINIMUM_VERSION);
+        assert!(parse_cli_version(b"1.5.21").unwrap().1 < MINIMUM_VERSION);
         assert!(matches!(
             normalize_usage(br#"{"status":"SUCCESS","response":"text"}"#, b"", true),
             Err(QuotaError::UnsupportedResponse)
@@ -829,6 +1006,38 @@ mod tests {
             normalize_usage(b"", b"authentication required", false),
             Err(QuotaError::AuthRequired)
         ));
+    }
+
+    #[test]
+    fn verification_link_is_separate_from_the_quota_diagnostic() {
+        let stderr = b"Error: Verification required.\nVerify account: https://accounts.google.com/check?id=5";
+        let kind = normalize_usage(b"", stderr, false).unwrap_err();
+        assert_eq!(kind, QuotaError::VerificationRequired);
+        let token = TokenData::new("access".into(), "refresh".into(), 3600, None, None, None);
+        let failure = command_failure(kind, Some(1), b"", stderr, &token, None);
+        assert_eq!(
+            failure.detail.as_deref(),
+            Some("Error: Verification required.")
+        );
+        assert_eq!(
+            failure.validation_url.as_deref(),
+            Some("https://accounts.google.com/check?id=5")
+        );
+        assert!(failure.appeal_url.is_none());
+    }
+
+    #[test]
+    fn saved_legacy_login_can_surface_a_pending_plan_verification() {
+        let output = br#"{"status":"ERROR","error":"Account verification is required for your personal Antigravity plan. (https://accounts.google.com/check?id=7)"}"#;
+        let kind = normalize_usage(output, b"", false).unwrap_err();
+        let token = TokenData::new("access".into(), "refresh".into(), 3600, None, None, None);
+        let error = command_failure(kind, Some(1), output, b"", &token, None);
+        assert_eq!(error.reason, "VALIDATION_REQUIRED");
+        assert_eq!(
+            error.validation_url.as_deref(),
+            Some("https://accounts.google.com/check?id=7")
+        );
+        assert!(!error.detail.unwrap().contains("[REDACTED]"));
     }
 
     #[test]
@@ -917,5 +1126,19 @@ mod tests {
             0
         );
         assert!(command_data::<CreditsData>(reply, b"", true, "usage").is_err());
+    }
+
+    #[test]
+    fn empty_usage_groups_or_unsupported_enterprise_message_map_to_quota_unsupported() {
+        let empty = br#"{"status":"SUCCESS","command":{"name":"usage","data":{"groups":[]}}}"#;
+        assert_eq!(
+            normalize_usage(empty, b"", true).unwrap_err(),
+            QuotaError::QuotaUnsupported
+        );
+        let stderr = b"Error: usage quota is not supported for enterprise workspace accounts";
+        assert_eq!(
+            normalize_usage(b"", stderr, false).unwrap_err(),
+            QuotaError::QuotaUnsupported
+        );
     }
 }

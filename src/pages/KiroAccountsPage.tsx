@@ -1,3 +1,5 @@
+import { AccountGuide, EmptyGuide } from '../components/account-guide/AccountGuide';
+import { AccountCard } from '../components/platform/AccountAppearance';
 import { ExternalAuthorizationAction } from '../components/authorization/ExternalAuthorizationAction';
 import { AccountOverviewToolbar } from '../components/AccountOverviewToolbar';
 import { ProviderAccountProxyButton } from '../components/codex/ProviderAccountProxyButton';
@@ -163,7 +165,7 @@ export function KiroAccountsPage() {
     deleteConfirm, deleteConfirmError, deleteConfirmErrorScrollKey, setDeleteConfirm, deleting, confirmDelete,
     message, setMessage,
     exporting, handleExport, handleExportByIds, getScopedSelectedCount,
-    showExportModal, closeExportModal, exportJsonContent, exportJsonHidden,
+    showExportModal, exportBatch, closeExportModal, exportJsonContent, exportJsonHidden,
     toggleExportJsonHidden, exportJsonCopied, copyExportJson,
     savingExportJson, saveExportJson, exportSavedPath,
     canOpenExportSavedDirectory, openExportSavedDirectory, copyExportSavedPath, exportPathCopied,
@@ -286,24 +288,11 @@ export function KiroAccountsPage() {
     [resolvePresentation],
   );
 
-  const resolvePlanLabel = useCallback(
-    (account: KiroAccount, planKey: string) => {
-      const label = resolvePresentation(account).planLabel?.trim();
-      return label || planKey;
-    },
-    [resolvePresentation],
-  );
-
   const isAbnormalAccount = useCallback(
     (account: KiroAccount) => {
       const presentation = resolvePresentation(account);
       return presentation.isBanned || presentation.hasStatusError;
     },
-    [resolvePresentation],
-  );
-
-  const resolvePlanBadgeClass = useCallback(
-    (account: KiroAccount) => resolvePresentation(account).planClass,
     [resolvePresentation],
   );
 
@@ -446,7 +435,7 @@ export function KiroAccountsPage() {
         knownCounts[tier as keyof typeof knownCounts] += 1;
       }
       if (!displayLabels.has(tier)) {
-        displayLabels.set(tier, resolvePlanLabel(account, tier));
+        displayLabels.set(tier, resolvePresentation(account).planLabel);
       }
     });
     const validCount = accounts.reduce(
@@ -459,7 +448,7 @@ export function KiroAccountsPage() {
       .sort((a, b) => a.localeCompare(b));
 
     return { all: accounts.length, validCount, knownCounts, dynamicCounts, extraKeys, displayLabels };
-  }, [accounts, isAbnormalAccount, resolvePlanKey, resolvePlanLabel]);
+  }, [accounts, isAbnormalAccount, resolvePlanKey, resolvePresentation]);
 
   useEffect(() => {
     setFilterTypes((prev) => {
@@ -632,8 +621,7 @@ export function KiroAccountsPage() {
       const cycleDisplay = resolveCycleDisplay(credits);
       const promptMetrics = resolvePromptMetrics(account);
       const addOnMetrics = resolveAddOnMetrics(account);
-      const planKey = resolvePlanKey(account);
-      const planLabel = resolvePlanLabel(account, planKey);
+      const { planClass, planLabel } = presentation;
       const bonusExpiryValue = resolveBonusExpiryValue(account);
       const showAddOnCredits = shouldShowAddOnCredits(account);
       const accountTags = (account.tags || []).map((tag) => tag.trim()).filter(Boolean);
@@ -652,7 +640,7 @@ export function KiroAccountsPage() {
       const errorTitle = statusReason || t('accounts.status.refreshFailed');
 
       return (
-        <div
+        <AccountCard
           key={groupKey ? `${groupKey}-${account.id}` : account.id}
           className={`ghcp-account-card ${isCurrent ? 'current' : ''} ${isSelected ? 'selected' : ''} ${isBanned ? 'disabled' : ''}`}
         >
@@ -682,7 +670,7 @@ export function KiroAccountsPage() {
                 {t('accounts.status.forbidden')}
               </span>
             )}
-            <span className={`tier-badge ${resolvePlanBadgeClass(account)}`}>{planLabel}</span>
+            <span className={`tier-badge ${planClass}`} title={planLabel}>{planLabel}</span>
           </div>
           <div className="provider-account-proxy-row">
             <ProviderAccountProxyButton platform={'kiro'} accountId={account.id} />
@@ -752,7 +740,7 @@ export function KiroAccountsPage() {
           <div className="card-footer">
             <AccountLastUsed accountId={account.id} lastSwitchedAt={account.last_switched_at} createdAt={account.created_at} formatDate={formatDate} />
             <div className="card-actions">
-              <button className="card-action-btn success" onClick={() => handleInjectToVSCode?.(account.id)} disabled={!!injecting || isBanned}
+              <button className="card-action-btn success" data-guide-use={account.id} onClick={() => handleInjectToVSCode?.(account.id)} disabled={!!injecting || isBanned}
                 title={isBanned ? t('accounts.status.forbidden_msg') : t('kiro.injectToVSCode', '切换到 Kiro')}>
                 {injecting === account.id ? <RefreshCw size={14} className="loading-spinner" /> : <Play size={14} />}
               </button>
@@ -774,7 +762,7 @@ export function KiroAccountsPage() {
               </button>
             </div>
           </div>
-        </div>
+        </AccountCard>
       );
     });
 
@@ -790,8 +778,7 @@ export function KiroAccountsPage() {
       const cycleDisplay = resolveCycleDisplay(credits);
       const promptMetrics = resolvePromptMetrics(account);
       const addOnMetrics = resolveAddOnMetrics(account);
-      const planKey = resolvePlanKey(account);
-      const planLabel = resolvePlanLabel(account, planKey);
+      const { planClass, planLabel } = presentation;
       const bonusExpiryValue = resolveBonusExpiryValue(account);
       const showAddOnCredits = shouldShowAddOnCredits(account);
       const accountTags = (account.tags || []).map((tag) => tag.trim()).filter(Boolean);
@@ -844,7 +831,7 @@ export function KiroAccountsPage() {
               )}
             </div>
           </td>
-          <td><span className={`tier-badge ${resolvePlanBadgeClass(account)}`}>{planLabel}</span></td>
+          <td><span className={`tier-badge ${planClass}`} title={planLabel}>{planLabel}</span></td>
           <td>
             {hasQuotaData ? (
               <div className="quota-item windsurf-table-credit-item">
@@ -888,7 +875,7 @@ export function KiroAccountsPage() {
           </td>
           <td className="sticky-action-cell table-action-cell">
             <div className="action-buttons">
-              <button className="action-btn success" onClick={() => handleInjectToVSCode?.(account.id)} disabled={!!injecting || isBanned}
+              <button className="action-btn success" data-guide-use={account.id} onClick={() => handleInjectToVSCode?.(account.id)} disabled={!!injecting || isBanned}
                 title={isBanned ? t('accounts.status.forbidden_msg') : t('kiro.injectToVSCode', '切换到 Kiro')}>
                 {injecting === account.id ? <RefreshCw size={14} className="loading-spinner" /> : <Play size={14} />}
               </button>
@@ -1047,7 +1034,10 @@ export function KiroAccountsPage() {
           </ResponsiveDisclosure>
         </div>
         <div className="toolbar-right">
-          <button className="btn btn-primary icon-only" onClick={() => openAddModal('oauth')} title={t('common.shared.addAccount', '添加账号')} aria-label={t('common.shared.addAccount', '添加账号')}><Plus size={14} /></button>
+          <button data-guide-add className="btn btn-primary icon-only" onClick={() => openAddModal('oauth')} title={t('common.shared.addAccount', '添加账号')} aria-label={t('common.shared.addAccount', '添加账号')}><Plus size={14} /></button>
+          <AccountGuide platform="kiro" ready={page.guideReady}
+            accounts={accounts} currentId={currentAccountId} items={filteredAccounts} pagination={pagination}
+            open={showAddModal} close={closeAddModal} busy={addStatus === 'loading'} />
           <button className="btn btn-secondary icon-only" onClick={handleRefreshAll} disabled={refreshingAll || accounts.length === 0} title={t('common.shared.refreshAll', '刷新全部')} aria-label={t('common.shared.refreshAll', '刷新全部')}>
             <RefreshCw size={14} className={refreshingAll ? 'loading-spinner' : ''} />
           </button>
@@ -1104,6 +1094,7 @@ export function KiroAccountsPage() {
               <Plus size={16} />
               {t('common.shared.addAccount', '添加账号')}
             </button>
+            <EmptyGuide platform="kiro" />
             <button className="btn btn-secondary" onClick={() => window.dispatchEvent(new CustomEvent('app-request-navigate', { detail: 'manual' }))}>
               <BookOpen size={16} />
               {t('manual.navTitle', '功能使用手册')}
@@ -1208,7 +1199,7 @@ export function KiroAccountsPage() {
               <button className="modal-close" onClick={closeAddModal} aria-label={t('common.close', '关闭')}><X /></button>
             </div>
 
-            <div className="modal-tabs">
+            <div data-guide-methods className="modal-tabs">
               <button className={`modal-tab ${addTab === 'oauth' ? 'active' : ''}`} onClick={() => openAddModal('oauth')}><Globe size={14} />{t('common.shared.addModal.oauth', 'OAuth Authorization')}</button>
               <button className={`modal-tab ${addTab === 'idc' ? 'active' : ''}`} onClick={() => handleSelectIdcLoginMethod('builderId')}><Lock size={14} />{t('kiro.addModal.idc', 'IAM Identity Center')}</button>
               <button className={`modal-tab ${addTab === 'token' ? 'active' : ''}`} onClick={() => openAddModal('token')}><KeyRound size={14} />{t('common.shared.addModal.token', 'Token / JSON')}</button>
@@ -1421,6 +1412,7 @@ export function KiroAccountsPage() {
 
       <ExportJsonModal
         isOpen={showExportModal}
+        batch={exportBatch}
         title={`${t('common.shared.export.title', '导出')} JSON`}
         jsonContent={exportJsonContent}
         hidden={exportJsonHidden}

@@ -16,7 +16,7 @@ import {
 } from "react";
 import { useTranslation } from "react-i18next";
 import { confirm as confirmDialog } from "@tauri-apps/plugin-dialog";
-import { listen, type UnlistenFn } from "@tauri-apps/api/event";
+import { subscribeTauriEvent } from "../../utils/tauriEventListener";
 import type { MultiSelectFilterOption } from "../MultiSelectFilterDropdown";
 import { useEscClose } from "../../hooks/useEscClose";
 import type { CodexAccount } from "../../types/codex";
@@ -57,13 +57,14 @@ import {
   getCodexLocalAccessState,
 } from "../../services/codexLocalAccessService";
 import {
+  executeCodexInstanceLaunchCommand,
   listInstances as listCodexInstances,
   openCodexInstanceConfigToml,
   openInstanceWindow as openCodexInstanceWindow,
   startInstance as startCodexInstance,
   switchInstanceAccount,
-  updateInstance as updateCodexInstance,
 } from "../../services/codexInstanceService";
+import { isCodexLaunchUnconfirmed } from "../../utils/codexLaunchConfirmation";
 import {
   addApiKeyToCodexModelProvider,
   cancelCodexModelProviderChatTest,
@@ -141,7 +142,11 @@ import {
   shouldSyncCodexModelProviderAccountName,
 } from "../../utils/codexModelProviderAccountName";
 import { resolveCodexModelProviderForApiKey } from "../../utils/codexModelProviderKeyConfig";
-import { buildCodexModelProviderAccountSnapshot, resolveCodexModelProviderForAccount } from "../../utils/codexModelProviderAccountSync";
+import {
+  buildCodexModelProviderAccountSnapshot,
+  buildLinkedCodexAccountSnapshot,
+  resolveCodexModelProviderForAccount,
+} from "../../utils/codexModelProviderAccountSync";
 import { buildProviderModelVisionCapabilities } from "../../utils/codexModelProviderVision";
 import { isImageGenerationModelId, selectProviderBatchTestModelId } from "../../utils/codexTestModel";
 import { CodexModelProviderManagerView } from "./CodexModelProviderManagerView";
@@ -372,6 +377,7 @@ interface ProviderFormState {
   apiKeyUrl: string;
   wireApi: CodexProviderWireApi;
   authScheme: "x-api-key" | "bearer";
+  responsesTools: NonNullable<CodexModelProvider["responsesTools"]>;
   supportsWebsockets: boolean;
   enableModePreference: CodexProviderEnableModePreference;
   integrationType: "sub2api" | "new_api" | "";
@@ -403,6 +409,7 @@ const EMPTY_FORM: ProviderFormState = {
   apiKeyUrl: "",
   wireApi: "responses",
   authScheme: "x-api-key",
+  responsesTools: "auto",
   supportsWebsockets: false,
   enableModePreference: "direct",
   integrationType: "",
@@ -1082,9 +1089,7 @@ export function useCodexModelProviderManagerController({
   }, []);
 
   useEffect(() => {
-    let unlisten: UnlistenFn | undefined;
-
-    void listen<CodexModelProviderChatTestProgressPayload>(
+    return subscribeTauriEvent<CodexModelProviderChatTestProgressPayload>(
       "codex://model-provider-test-progress",
       (event) => {
         const payload = event.payload;
@@ -1141,15 +1146,7 @@ export function useCodexModelProviderManagerController({
           };
         });
       },
-    ).then((fn) => {
-      unlisten = fn;
-    });
-
-    return () => {
-      if (unlisten) {
-        unlisten();
-      }
-    };
+    );
   }, []);
 
   const providerReferenceMap = useMemo(() => {
@@ -1654,6 +1651,14 @@ export function useCodexModelProviderManagerController({
     });
   }, []);
 
+  const resolveKeyModelConfig = useCallback((provider: CodexModelProvider, apiKey: string, current?: CodexAccount) => {
+    const matches = (account: CodexAccount) => isCodexApiKeyAccount(account)
+      && account.openai_api_key?.trim() === apiKey.trim()
+      && findCodexModelProviderForAccount(providers, account)?.id === provider.id;
+    const linked = current && matches(current) ? current : accounts.find(matches);
+    return resolveCodexModelProviderForAccount(provider, apiKey, linked);
+  }, [accounts, providers]);
+
   const openEditModal = useCallback((provider: CodexModelProvider, account?: CodexAccount, modelKeyId?: string) => {
     setNotice(null);
     setFormError(null);
@@ -1665,8 +1670,9 @@ export function useCodexModelProviderManagerController({
       : provider.apiKeys.find(key => key.apiKey.trim() === account?.openai_api_key?.trim());
     const linkedAccount = account && (!provider.id || findCodexModelProviderForAccount(providers, account)?.id === provider.id)
       ? account : undefined;
-    const modelConfig = selectedKey ? resolveCodexModelProviderForAccount(provider, selectedKey.apiKey, linkedAccount) : linkedAccount ? {
+    const modelConfig = selectedKey ? resolveKeyModelConfig(provider, selectedKey.apiKey, linkedAccount) : linkedAccount ? {
       ...provider, modelCatalog: linkedAccount.api_model_catalog, modelContextWindows: linkedAccount.api_model_context_windows,
+      responsesTools: linkedAccount.api_responses_tools ?? provider.responsesTools,
       supportsVision: linkedAccount.api_supports_vision === true,
       modelCapabilities: Object.fromEntries(Object.entries(linkedAccount.api_model_vision_support ?? {}).map(([model, supportsVision]) => [model, { supportsVision }])),
       visionRoutingModel: linkedAccount.api_vision_routing_model ?? undefined,
@@ -1682,6 +1688,7 @@ export function useCodexModelProviderManagerController({
         modelConfig.modelContextWindows,
         modelConfig.modelCatalog ?? [],
       ),
+      responsesTools: modelConfig.responsesTools ?? "auto",
       supportsVision: modelConfig.supportsVision === true,
       visionModelText: visionModelTextFromCapabilities(modelConfig.modelCapabilities),
       visionModelStates: visionModelStatesFromCapabilities(modelConfig.modelCapabilities),
@@ -1707,7 +1714,7 @@ export function useCodexModelProviderManagerController({
     setSelectedPresetId(resolveCodexApiProviderPresetId(provider.baseUrl));
     setSelectedSponsorTemplateId(null);
     setShowModal(true);
-  }, [providers]);
+  }, [providers, resolveKeyModelConfig]);
 
   useEffect(() => {
     if (!editingAccountId) { openedAccountEditorRef.current = null; return; }
@@ -1722,6 +1729,7 @@ export function useCodexModelProviderManagerController({
     openEditModal({
       id: "", name: account.api_provider_name || account.account_name || baseUrl,
       baseUrl, wireApi: account.api_wire_api ?? "responses", authScheme: account.api_auth_scheme ?? "x-api-key",
+      responsesTools: account.api_responses_tools,
       supportsWebsockets: account.api_supports_websockets === true, supportsVision: account.api_supports_vision === true,
       modelCatalog: account.api_model_catalog, modelContextWindows: account.api_model_context_windows,
       modelCapabilities: Object.fromEntries(Object.entries(account.api_model_vision_support ?? {}).map(([model, supportsVision]) => [model, { supportsVision }])),
@@ -1735,16 +1743,15 @@ export function useCodexModelProviderManagerController({
     if (!currentEditingProvider) return;
     const key = currentEditingProvider.apiKeys.find(item => item.id === keyId);
     const account = accounts.find(item => item.id === accountEditor?.accountId);
-    const linkedAccount = account && findCodexModelProviderForAccount(providers, account)?.id === currentEditingProvider.id
-      ? account : undefined;
-    const config = key ? resolveCodexModelProviderForAccount(currentEditingProvider, key.apiKey, linkedAccount) : currentEditingProvider;
+    const config = key ? resolveKeyModelConfig(currentEditingProvider, key.apiKey, account) : currentEditingProvider;
     setEditorModelKeyId(key?.id ?? (keyId === "__new__" ? "__new__" : null));
     setFormError(null);
     setForm(current => ({ ...current, modelCatalogText: (config.modelCatalog ?? []).join("\n"),
       modelContextWindowsDraft: contextWindowDraftsFromRecord(config.modelContextWindows, config.modelCatalog ?? []),
+      responsesTools: config.responsesTools ?? "auto",
       supportsVision: config.supportsVision === true, visionModelText: visionModelTextFromCapabilities(config.modelCapabilities),
       visionModelStates: visionModelStatesFromCapabilities(config.modelCapabilities), visionRoutingModel: config.visionRoutingModel ?? "" }));
-  }, [accountEditor?.accountId, accounts, currentEditingProvider, providers]);
+  }, [accountEditor?.accountId, accounts, currentEditingProvider, resolveKeyModelConfig]);
 
   const selectAccountEditorProvider = useCallback((providerId: string) => {
     const provider = providers.find(item => item.id === providerId);
@@ -1770,7 +1777,12 @@ export function useCodexModelProviderManagerController({
 
   const mutateForm = useCallback((patch: Partial<ProviderFormState>) => {
     setFormError(null);
-    setForm((prev) => ({ ...prev, ...patch }));
+    setForm((prev) => ({
+      ...prev,
+      ...(patch.baseUrl !== undefined && patch.baseUrl.trim() !== prev.baseUrl.trim()
+        ? { responsesTools: "auto" as const } : {}),
+      ...patch,
+    }));
   }, []);
 
   useEffect(() => {
@@ -2291,7 +2303,7 @@ export function useCodexModelProviderManagerController({
       setFormError(t("codex.quickSwitch.validation.apiKeyRequired"));
       return;
     }
-    const modelConfig = { modelCatalog, modelContextWindows: parsedWindows.windows,
+    const modelConfig = { modelCatalog, responsesTools: form.responsesTools, modelContextWindows: parsedWindows.windows,
       supportsVision: form.supportsVision, modelCapabilities, visionRoutingModel: visionRoutingModel || null };
     const boundCatalog = selectedAccountKey && selectedAccountKey.id !== editorModelKeyId
       ? selectedAccountKey.modelCatalog ?? (editorModelKeyId ? providerToUpdate?.modelCatalog : modelCatalog)
@@ -2312,6 +2324,7 @@ export function useCodexModelProviderManagerController({
           sourceTag: selectedSponsorTemplate?.id,
           modelCatalog,
           modelContextWindows: parsedWindows.windows,
+          responsesTools: form.responsesTools,
           supportsVision: form.supportsVision,
           modelCapabilities,
           visionRoutingModel,
@@ -2370,25 +2383,22 @@ export function useCodexModelProviderManagerController({
           snapshot.apiSupportsVision, snapshot.apiModelVisionSupport, snapshot.apiVisionRoutingModel,
           snapshot.apiWireApi, snapshot.apiSupportsWebsockets,
           accountEditor.syncModels && snapshot.apiWireApi === "responses" && snapshot.apiProviderMode !== "openai_builtin",
-          snapshot.accountName, snapshot.apiModelContextWindows, savedProvider.authScheme ?? "x-api-key");
+          snapshot.accountName, snapshot.apiModelContextWindows, savedProvider.authScheme ?? "x-api-key", snapshot.apiResponsesTools);
       }
       if (savedProvider && providerToUpdate) {
         const linkedAccountIds = findCodexModelProviderAccountIds([providerToUpdate], accounts, providers);
         if (linkedAccountIds.length > 0) {
-          const presetId = resolveCodexApiProviderPresetId(savedProvider.baseUrl);
-          const isOpenAIOfficial = presetId === "openai_official";
-          const wireApi = resolveProviderWireApi(savedProvider);
+          const provider = { ...savedProvider, wireApi: resolveProviderWireApi(savedProvider) };
           let updatedAccountCount = 0;
           for (const accountId of linkedAccountIds) {
             if (accountId === accountEditor?.accountId) continue;
             const account = accounts.find((item) => item.id === accountId);
             if (!account?.openai_api_key?.trim()) continue;
-            const key = savedProvider.apiKeys.find((item) => item.apiKey.trim() === account.openai_api_key?.trim());
+            const snapshot = buildLinkedCodexAccountSnapshot(provider, account, editorModelKeyId);
+            if (!snapshot) continue;
             updatedAccountCount += await syncCodexApiKeyProviderAccounts({
               accountIds: [accountId],
-              ...buildCodexModelProviderAccountSnapshot(savedProvider, key?.name, account.openai_api_key),
-              apiProviderMode: isOpenAIOfficial ? "openai_builtin" : "custom",
-              apiWireApi: wireApi,
+              ...snapshot,
             });
           }
           if (updatedAccountCount > 0) {
@@ -3012,6 +3022,11 @@ export function useCodexModelProviderManagerController({
       setRecheckInstanceOnFocus(true);
       await reloadCodexInstances();
     } catch (error) {
+      if (isCodexLaunchUnconfirmed(error)) {
+        setRecheckInstanceOnFocus(true);
+        void reloadCodexInstances();
+        return;
+      }
       setNotice({ tone: "error", text: t("messages.actionFailed", {
         action: t("common.open"),
         error: parseServiceError(error),
@@ -3032,11 +3047,7 @@ export function useCodexModelProviderManagerController({
       setNotice(null);
       setEnablingProviderId(provider.id);
       try {
-        const linkedAccount = accounts.find(account =>
-          isCodexApiKeyAccount(account) && account.openai_api_key?.trim() === apiKey.apiKey.trim() &&
-          findCodexModelProviderForAccount(providers, account)?.id === provider.id,
-        );
-        const effective = resolveCodexModelProviderForAccount(provider, apiKey.apiKey, linkedAccount);
+        const effective = resolveKeyModelConfig(provider, apiKey.apiKey);
         const presetId = resolveCodexApiProviderPresetId(provider.baseUrl);
         const isOpenAIOfficial = presetId === "openai_official";
         const wireApi = resolveProviderWireApi(provider);
@@ -3061,6 +3072,7 @@ export function useCodexModelProviderManagerController({
           undefined,
           effective.modelContextWindows,
           effective.authScheme,
+          effective.responsesTools ?? "auto",
         );
         prefetchCodexLaunchModels(account);
         await updateCodexApiKeyBoundOAuthAccount(
@@ -3091,11 +3103,10 @@ export function useCodexModelProviderManagerController({
       }
     },
     [
-      accounts,
       enablingProviderId,
       fetchAccounts,
       parseServiceError,
-      providers,
+      resolveKeyModelConfig,
       reloadCurrentAccount,
       reloadCodexInstances,
       reloadLocalAccessState,
@@ -3135,13 +3146,13 @@ export function useCodexModelProviderManagerController({
         const bindAccountId = resolveCodexProviderBindAccountId(account, fallbackBindId);
         let deferred = false;
         if (launchAfterSwitch) {
-          await updateCodexInstance({
-            instanceId: preview.instanceId,
-            bindAccountId,
-            followLocalAccount: false,
-            deferBindAccountApplication: true,
+          const cli = displayInstances.find((item) => item.id === preview.instanceId)?.launchMode === "cli";
+          await startCodexInstance(preview.instanceId, {
+            pendingSwitch: { bindAccountId, launchMode: cli ? "cli" : undefined },
           });
-          await startCodexInstance(preview.instanceId, { expectedSwitchBinding: bindAccountId });
+          if (cli) {
+            await executeCodexInstanceLaunchCommand(preview.instanceId, undefined, undefined, { afterSwitch: true });
+          }
         } else {
           deferred = await switchInstanceAccount(preview.instanceId, bindAccountId);
         }
@@ -3164,6 +3175,11 @@ export function useCodexModelProviderManagerController({
         return true;
       } catch (err) {
         if (!launchAfterSwitch) throw err;
+        if (isCodexLaunchUnconfirmed(err)) {
+          setProviderLaunchPreview(null);
+          void Promise.all([reloadCurrentAccount(), reloadLocalAccessState(), reloadCodexInstances()]);
+          return false;
+        }
         setNotice({
           tone: "error",
           text: t("codex.modelProviders.enableFailed", {
@@ -3175,6 +3191,7 @@ export function useCodexModelProviderManagerController({
       }
     },
     [
+      displayInstances,
       parseServiceError,
       providerLaunchPreview,
       reloadCurrentAccount,

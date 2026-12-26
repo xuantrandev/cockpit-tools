@@ -1,3 +1,4 @@
+import { guideAdded, guideUsed } from '../../components/account-guide/model';
 import { createElement, useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { listen } from '@tauri-apps/api/event';
 import { useTranslation } from 'react-i18next';
@@ -177,6 +178,7 @@ export function useOrcaWorkspaceController() {
     (driver: OrcaDriverKind, id?: string, plan?: string, apiService?: boolean): ReactNode =>
       createElement(T3codeAccountPlanBadge, {
         driver,
+        accountId: id,
         plan,
         apiService,
         antigravity: id ? antigravityById.get(id) : undefined,
@@ -275,6 +277,8 @@ export function useOrcaWorkspaceController() {
           service.addOrcaProviderAccount({ driver, cockpitAccountId, codexConsent }),
         );
         applySwitchOutcome(res);
+        const linked = res.workspace.bindings.find(binding => binding.driver === driver && binding.boundAccountId === cockpitAccountId);
+        if (linked) guideAdded('orca', { id: linked.bindingId });
       } finally {
         setBusyKey(null);
       }
@@ -291,6 +295,7 @@ export function useOrcaWorkspaceController() {
           service.activateOrcaProviderBinding(binding.bindingId, codexConsent),
         );
         applySwitchOutcome(res);
+        guideUsed('orca', binding.bindingId);
       } catch (err) {
         if (err !== orcaCodexSwitchCancelled) {
           setMessage({ tone: 'error', text: normalizeCodexSwitchError(err).message });
@@ -315,6 +320,7 @@ export function useOrcaWorkspaceController() {
           }),
         );
         applySwitchOutcome(res);
+        guideUsed('orca', binding.bindingId);
       } finally {
         setBusyKey(null);
       }

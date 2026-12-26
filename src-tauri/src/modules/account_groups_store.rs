@@ -16,7 +16,7 @@ use std::{
 
 pub(crate) const ANTIGRAVITY: &str = "antigravity";
 pub(crate) const CODEX: &str = "codex";
-const CONFLICT: &str = "ACCOUNT_GROUPS_CHANGED";
+pub(crate) const CONFLICT: &str = "ACCOUNT_GROUPS_CHANGED";
 const DATABASE: &str = "account_groups.sqlite";
 
 pub(crate) fn filename(platform: &str) -> String {
@@ -210,6 +210,10 @@ impl GroupStore {
                 _ => Err(primary),
             },
         }
+    }
+
+    pub(crate) fn revision(&self) -> Result<u64, String> {
+        Ok(self.state(&self.open()?)?.revision)
     }
 
     pub(crate) fn snapshot(&self) -> Result<GroupSnapshot, String> {

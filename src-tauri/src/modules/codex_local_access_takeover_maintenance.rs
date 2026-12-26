@@ -285,6 +285,7 @@ fn updated_profile_websocket_catalog(
         .ok_or_else(|| "Codex 模型目录缺少 models 列表".to_string())?;
     let mut changed = false;
     for model in models {
+        let supports_websockets = catalog_model_websockets(model, supports_websockets);
         let model = model
             .as_object_mut()
             .ok_or_else(|| "Codex 模型目录包含无效模型".to_string())?;
@@ -349,6 +350,11 @@ fn maintain_local_access_profile(
     let next_base = build_collection_base_url(collection);
     let supports_websockets = profile_api_key_supports_websockets(collection, &collection.api_key);
     reconcile_local_access_client_retry_policy(provider, supports_websockets);
+    let accounts = profile_model_accounts(collection);
+    reconcile_profile_remote_compaction(
+        provider,
+        profile_supports_remote_compaction(collection, &collection.api_key, Some(&accounts)),
+    );
     // Preserve the existing migration for the historically mislabelled provider.
     if provider.get("name").and_then(|item| item.as_str()) == Some("OpenAI") {
         provider["name"] = value(CODEX_LOCAL_ACCESS_RUNTIME_PROVIDER_NAME);
@@ -404,10 +410,42 @@ fn maintain_local_access_profile(
         updated_auth.as_deref(),
         || remember_takeover_ownership(profile_dir),
     )?;
-    let definitions =
-        local_access_profile_model_definitions(profile_dir, collection, &collection.api_key, true)?;
-    write_local_access_profile_model_catalog(profile_dir, supports_websockets, &definitions)?;
+    write_maintained_profile_catalog(profile_dir, collection, supports_websockets, &accounts)?;
     remember_takeover_ownership(profile_dir)
+}
+
+// ACP uses HTTP even on an API service that also offers WebSockets.
+fn catalog_model_websockets(model: &Value, enabled: bool) -> bool {
+    enabled && !(model["tool_mode"] == "direct" && model["base_instructions"] == ACP_CODEX_INSTRUCTIONS)
+}
+
+fn write_maintained_profile_catalog(
+    profile_dir: &Path,
+    collection: &CodexLocalAccessCollection,
+    supports_websockets: bool,
+    accounts: &[CodexAccount],
+) -> Result<(), String> {
+    let definitions = local_access_profile_model_definitions_with_accounts(
+        profile_dir, collection, &collection.api_key, true, accounts, false,
+    )?;
+    let mut catalog = build_local_access_profile_catalog(&definitions);
+    // The generic model template advertises medium even for ACP models which
+    // only accept low/high/max. Use the same scoped models as the live gateway.
+    if collection.gateway_mode == CodexLocalAccessGatewayMode::Native {
+        let key = collection.api_keys.iter().find(|key| key.enabled && key.key == collection.api_key);
+        for account in accounts {
+            crate::modules::codex_provider_tool_search::warm(account);
+        }
+        native_apply_profile_catalog_capabilities(&mut catalog, collection, key, accounts);
+        if codex_account::has_saved_experimental_model_definitions(profile_dir) {
+            let selected = codex_account::read_enabled_profile_model_definitions(profile_dir);
+            if !selected.is_empty() {
+                retain_custom_profile_acp_models(&mut catalog, key, &selected);
+                codex_account::apply_saved_model_order_to_catalog(&mut catalog, &selected);
+            }
+        }
+    }
+    write_local_access_profile_client_models(profile_dir, supports_websockets, catalog)
 }
 
 // Save connection + marker together from the caller's perspective. On an I/O
@@ -444,4 +482,137 @@ fn persist_takeover_connection(
         return Err(format!("API profile maintenance failed: {error}; config rollback={config_rollback:?}; auth rollback={auth_rollback:?}; ownership rollback={ownership_rollback:?}"));
     }
     Ok(())
+}
+
+// A port edit changes only the endpoint of managed profiles. Do not rebuild
+// catalogs, refresh OAuth, rotate keys or adopt a user-edited connection.
+fn sync_owned_profile_port(
+    profile: &Path,
+    previous_port: u16,
+    current: &CodexLocalAccessCollection,
+) -> Result<(), String> {
+    let path = profile_config_path(profile);
+    let _lease = codex_account::try_acquire_profile_mutation_lease(profile, "api-port-sync")?;
+    let Some(original) = read_optional_profile_file(&path)? else { return Ok(()) };
+    let mut doc = crate::modules::codex_config_format::read_codex_config_doc_from_str(&original)?;
+    let owned = match recorded_takeover_ownership_matches(profile, &doc)? {
+        Some(owned) => owned,
+        None => {
+            let mut previous = current.clone();
+            previous.port = previous_port;
+            inspect_local_access_profile_attachment(profile, Some(&previous)).attached
+                && doc.get("model_catalog_json").and_then(|item| item.as_str())
+                    .is_some_and(|name| codex_account::catalog_ref_targets_cockpit_managed_file(name, profile))
+        }
+    };
+    if !owned { return Ok(()) }
+    let realtime = profile_has_managed_realtime_sideband(profile, &doc)?;
+    let base = build_collection_base_url(current);
+    let provider = &mut doc["model_providers"][CODEX_LOCAL_ACCESS_RUNTIME_PROVIDER_ID];
+    if provider.get("experimental_bearer_token").and_then(|item| item.as_str())
+        .map(str::trim) != Some(current.api_key.trim())
+        || provider.get("base_url").and_then(|item| item.as_str()) == Some(base.as_str())
+    {
+        return Ok(());
+    }
+    provider["base_url"] = value(base.clone());
+    if realtime { doc["experimental_realtime_ws_base_url"] = value(base); }
+    let config = crate::modules::codex_config_format::codex_config_doc_to_string(&mut doc);
+    let auth = read_optional_profile_file(&profile_auth_path(profile))?;
+    persist_takeover_connection(profile, &original, auth.as_deref(), &config, None, || {
+        remember_takeover_ownership(profile)
+    })
+}
+
+fn schedule_owned_port_sync(previous_port: u16) {
+    static SYNC: TokioMutex<()> = TokioMutex::const_new(());
+    tauri::async_runtime::spawn(async move {
+        let _guard = SYNC.lock().await;
+        let current = {
+            let runtime = gateway_runtime().lock().await;
+            runtime.collection.clone().filter(|c| c.enabled && runtime.actual_port == Some(c.port))
+        };
+        let Some(current) = current else { return };
+        let result = tokio::task::spawn_blocking(move || {
+            for profile in collect_local_access_profile_takeover_dirs() {
+                if let Err(error) = sync_owned_profile_port(&profile, previous_port, &current) {
+                    logger::log_codex_api_warn(&format!("[NativeAPI] Port changed; profile sync deferred: {error}"));
+                }
+            }
+        }).await;
+        if let Err(error) = result {
+            logger::log_codex_api_warn(&format!("[NativeAPI] Port sync worker failed: {error}"));
+        }
+        emit_local_access_state_updated();
+    });
+}
+
+#[cfg(test)]
+#[test]
+fn service_availability_sync_only_owned_port_without_replacing_user_edits() {
+    let temp = tempfile::tempdir().unwrap();
+    let profile = temp.path();
+    let path = profile_config_path(profile);
+    let current: CodexLocalAccessCollection = serde_json::from_value(json!({
+        "enabled": true, "port": 2456, "apiKey": "fixture", "accountIds": [],
+        "createdAt": 1, "updatedAt": 1,
+    })).unwrap();
+    let provider = CODEX_LOCAL_ACCESS_RUNTIME_PROVIDER_ID;
+    let old = format!("model_provider = '{provider}'\n[model_providers.{provider}]\nbase_url = 'http://127.0.0.1:1455/v1'\nexperimental_bearer_token = 'fixture'\n");
+    fs::write(&path, &old).unwrap();
+    remember_takeover_ownership(profile).unwrap();
+    sync_owned_profile_port(profile, 1455, &current).unwrap();
+    assert!(fs::read_to_string(&path).unwrap().contains(&build_collection_base_url(&current)));
+    let manual = old.replace("1455", "3555");
+    fs::write(&path, &manual).unwrap();
+    sync_owned_profile_port(profile, 2456, &current).unwrap();
+    assert_eq!(fs::read_to_string(&path).unwrap(), manual);
+}
+
+#[cfg(test)]
+#[test]
+fn maintained_api_catalog_keeps_selected_acp_efforts_and_order_after_restart() {
+    let dir = tempfile::tempdir().unwrap();
+    let profile = dir.path();
+    let mut pool = new_empty_local_access_collection().unwrap();
+    pool.gateway_mode = CodexLocalAccessGatewayMode::Native;
+    let wb = "workbuddy-oauth:wb".to_owned();
+    let ag = "antigravity-oauth:ag".to_owned();
+    pool.account_ids = vec![wb.clone(), ag.clone()];
+    let mut models = acp_instance_tests::fixture(AcpLaunchPlatform::Workbuddy).acp_models;
+    models[0].id = "glm-5.4".into();
+    models[0].reasoning_efforts = vec!["low".into(), "high".into(), "max".into()];
+    models[0].default_reasoning_effort = Some("max".into());
+    pool.workbuddy_account_models.insert(wb, models);
+    pool.antigravity_account_models.insert(
+        ag,
+        acp_instance_tests::fixture(AcpLaunchPlatform::Antigravity).acp_models,
+    );
+    let ids = ["workbuddy/glm-5.4", "antigravity/beta"];
+    let selected = ids.iter().map(|id| crate::models::codex::CodexExperimentalModelDefinition {
+        model_id: id.to_string(), display_name: id.to_string(),
+        reasoning_efforts: None, default_reasoning_effort: None, ultra_reasoning_effort: None,
+        context_window: None, auto_compact_token_limit: None,
+    }).collect();
+    codex_account::save_model_catalog_for_base_dir_preserving_context(profile, true, selected, None).unwrap();
+    assert!(!profile_model_catalog_matches(profile, None, &pool, true));
+    write_maintained_profile_catalog(profile, &pool, true, &profile_model_accounts(&pool)).unwrap();
+    let path = profile.join(CODEX_MANAGED_MODEL_CATALOG_FILE);
+    let first = std::fs::read(&path).unwrap();
+    let catalog: Value = serde_json::from_slice(&first).unwrap();
+    let acp: Vec<_> = catalog["models"].as_array().unwrap().iter()
+        .filter(|m| is_acp_pool_model(m["slug"].as_str().unwrap(), None)).collect();
+    assert_eq!(acp.iter().map(|m| m["slug"].as_str().unwrap()).collect::<Vec<_>>(), ids);
+    assert_eq!(acp[0]["default_reasoning_level"], "max");
+    assert_eq!(acp[1]["default_reasoning_level"], "low");
+    for model in acp {
+        assert_eq!(model["base_instructions"], ACP_CODEX_INSTRUCTIONS);
+        assert_eq!(model["prefer_websockets"], false);
+        assert!(model["supported_reasoning_levels"].as_array().unwrap().iter()
+            .all(|level| level["effort"] != "medium"));
+    }
+    assert!(profile_model_catalog_matches(profile, None, &pool, true));
+    assert!(updated_profile_websocket_catalog(&path, true).unwrap().is_none());
+    write_maintained_profile_catalog(profile, &pool, true, &profile_model_accounts(&pool)).unwrap();
+    assert!(std::fs::read(&path).unwrap() == first);
 }

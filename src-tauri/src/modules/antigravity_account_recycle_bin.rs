@@ -148,9 +148,16 @@ pub(super) fn move_account(id: &str, require_present: bool) -> Result<(), String
             .map_err(|rollback| format!("{error}; {rollback}"))?;
         return Err(error);
     }
+    super::active_sync::notify_account_catalog_updated(id);
     invalidate_list_accounts_cache();
     drop(file_lock);
 
+    if get_data_dir()
+        .and_then(|data| super::isolated_cli::remove_token(&data, id).map_err(|e| e.to_string()))
+        .is_err()
+    {
+        crate::modules::logger::log_warn("[Antigravity Recycle Bin] Isolated CLI token cleanup failed");
+    }
     if let Err(error) = crate::modules::antigravity_proxy::account_deleted(id) {
         crate::modules::logger::log_warn(&format!(
             "[Antigravity Recycle Bin] Account moved; proxy cleanup failed: account={id}, error={error}"
@@ -256,6 +263,7 @@ pub fn restore(id: &str) -> Result<(), String> {
         }
         return Err(error);
     }
+    super::active_sync::notify_account_catalog_updated(&account.id);
     if let Err(error) = remove_file_locked(&archive) {
         crate::modules::logger::log_warn(&format!(
             "[Antigravity Recycle Bin] Account restored; snapshot cleanup failed: entry={id}, error={error}"
