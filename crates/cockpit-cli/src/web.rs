@@ -3,6 +3,7 @@
 use anyhow::{bail, Context};
 use cockpit_core::modules::{
     codex_account, codex_instance, codex_quota, cursor_account, github_copilot_account,
+    headless_api_service::ApiService,
 };
 use serde::Serialize;
 use serde_json::{json, Value};
@@ -251,7 +252,198 @@ fn validate_account(platform: Platform, id: &str) -> Result<(), String> {
     Ok(())
 }
 
-async fn dispatch(method: &Method, path: &str, body: &str) -> Result<Value, (u16, String)> {
+#[derive(Clone, Serialize, Default)]
+struct RefreshJob {
+    running: bool,
+    total: usize,
+    completed: usize,
+    results: Vec<Value>,
+}
+
+struct WebContext {
+    service: ApiService,
+    operations: Arc<tokio::sync::Mutex<()>>,
+    refresh: Arc<tokio::sync::Mutex<RefreshJob>>,
+    refresh_task: tokio::sync::Mutex<Option<tokio::task::JoinHandle<()>>>,
+}
+
+impl WebContext {
+    async fn start_refresh(&self) -> Result<Value, (u16, String)> {
+        let mut job = self.refresh.lock().await;
+        if job.running {
+            return Err((409, "An account refresh is already running".into()));
+        }
+        let mut tasks = vec![];
+        let mut results = vec![];
+        for (name, platform) in [
+            ("codex", Platform::Codex),
+            ("cursor", Platform::Cursor),
+            ("copilot", Platform::Copilot),
+        ] {
+            match accounts(platform) {
+                Ok(list) => for account in list["accounts"].as_array().expect("account list") {
+                    tasks.push((name, platform, account["id"].as_str().expect("account ID").to_owned()));
+                },
+                Err(_) => results.push(json!({ "platform": name, "success": false, "error": "Could not read saved accounts for this provider" })),
+            }
+        }
+        *job = RefreshJob {
+            running: !tasks.is_empty(),
+            total: tasks.len(),
+            completed: 0,
+            results,
+        };
+        let initial = serde_json::to_value(&*job).expect("refresh job serialization");
+        let (progress, operations) = (self.refresh.clone(), self.operations.clone());
+        *self.refresh_task.lock().await = Some(tokio::spawn(async move {
+            // Preserve account mutation ordering and avoid provider request bursts.
+            for (name, platform, id) in tasks {
+                let _guard = operations.lock().await;
+                let quota_unavailable = matches!(platform, Platform::Codex)
+                    && codex_account::load_account(&id).is_some_and(|a| a.is_api_key_auth());
+                let result = tokio::time::timeout(std::time::Duration::from_secs(90), async {
+                    if quota_unavailable {
+                        return Ok(());
+                    }
+                    match platform {
+                        Platform::Codex => {
+                            codex_quota::refresh_account_quota(&id).await.map(|_| ())
+                        }
+                        Platform::Cursor => {
+                            let account = cursor_account::refresh_account_async(&id).await?;
+                            if account.quota_query_last_error.is_some() {
+                                Err("Cursor quota refresh failed".to_owned())
+                            } else {
+                                Ok(())
+                            }
+                        }
+                        Platform::Copilot => github_copilot_account::refresh_account_token(&id)
+                            .await
+                            .map(|_| ()),
+                    }
+                })
+                .await;
+                let success = matches!(result, Ok(Ok(())));
+                let error = match result {
+                    Err(_) => Some("Refresh timed out. Try this account individually."),
+                    Ok(Err(_)) => Some("Refresh failed. Check this account's authorization and retry individually."),
+                    Ok(Ok(())) => None,
+                };
+                let mut job = progress.lock().await;
+                job.completed += 1;
+                job.results.push(json!({ "platform": name, "account_id": id, "success": success, "error": error,
+                    "note": quota_unavailable.then_some("Quota refresh is unavailable for API key accounts; saved account retained.") }));
+            }
+            progress.lock().await.running = false;
+        }));
+        Ok(initial)
+    }
+}
+
+async fn dispatch(
+    context: &WebContext,
+    method: &Method,
+    path: &str,
+    body: &str,
+) -> Result<Value, (u16, String)> {
+    if path == "/api/accounts/refresh-all" {
+        return match method {
+            Method::Get => {
+                Ok(serde_json::to_value(&*context.refresh.lock().await).expect("refresh job"))
+            }
+            Method::Post => context.start_refresh().await,
+            _ => Err((405, "Method not supported".into())),
+        };
+    }
+    if path == "/api/api-service" && method == &Method::Get {
+        return context
+            .service
+            .status()
+            .await
+            .map(|v| serde_json::to_value(v).expect("service status"))
+            .map_err(|e| (500, e));
+    }
+    if path == "/api/api-service/connection" && method == &Method::Get {
+        return Ok(context.service.connection().await);
+    }
+    if path.starts_with("/api/api-service/") {
+        if method != &Method::Post {
+            return Err((405, "Method not supported".into()));
+        }
+        return match path {
+            "/api/api-service/config" => {
+                #[derive(serde::Deserialize)]
+                #[serde(deny_unknown_fields)]
+                struct Settings {
+                    access_scope: cockpit_core::modules::headless_api_service::AccessScope,
+                    port: u16,
+                }
+                let settings: Settings = serde_json::from_str(body).map_err(|_| {
+                    (
+                        400,
+                        "Expected access_scope (localhost or lan) and port (0–65535)".into(),
+                    )
+                })?;
+                context
+                    .service
+                    .configure(settings.access_scope, settings.port)
+                    .await
+                    .map(|_| json!({"ok": true}))
+                    .map_err(|e| (409, e))
+            }
+            "/api/api-service/start" => context
+                .service
+                .start()
+                .await
+                .map(|_| json!({"ok": true}))
+                .map_err(|e| (409, e)),
+            "/api/api-service/stop" => context
+                .service
+                .stop()
+                .await
+                .map(|_| json!({"ok": true}))
+                .map_err(|e| (409, e)),
+            "/api/api-service/accounts/add" | "/api/api-service/accounts/remove" => {
+                #[derive(serde::Deserialize)]
+                #[serde(deny_unknown_fields)]
+                struct Members {
+                    account_ids: Vec<String>,
+                }
+                let members: Members = serde_json::from_str(body).map_err(|_| {
+                    (
+                        400,
+                        "Expected account_ids: an array of saved account IDs".into(),
+                    )
+                })?;
+                if members.account_ids.is_empty()
+                    || members.account_ids.len() > 1000
+                    || members
+                        .account_ids
+                        .iter()
+                        .any(|id| id.trim().is_empty() || id.len() > 256)
+                {
+                    return Err((400, "Supply between 1 and 1000 nonempty account IDs".into()));
+                }
+                let _guard = context.operations.lock().await;
+                if path.ends_with("/add") {
+                    context.service.add(members.account_ids).await
+                } else {
+                    context.service.remove(members.account_ids).await
+                }
+                .map_err(|e| (400, e))
+            }
+            _ => Err((404, "Unknown endpoint".into())),
+        };
+    }
+    let _guard = context.operations.lock().await;
+    dispatch_accounts(method, path, body).await
+}
+
+async fn dispatch_accounts(
+    method: &Method,
+    path: &str,
+    body: &str,
+) -> Result<Value, (u16, String)> {
     let parts: Vec<_> = path.split('/').collect();
     let platform = parts
         .get(3)
@@ -418,7 +610,7 @@ fn handle(
     mut request: Request,
     token: &str,
     runtime: &tokio::runtime::Handle,
-    lock: &tokio::sync::Mutex<()>,
+    context: &WebContext,
 ) {
     let host = header(&request, "Host").unwrap_or_default();
     if host_parts(host).is_none() {
@@ -471,11 +663,8 @@ fn handle(
     if body.len() > MAX_BODY as usize {
         return error(request, 413, "Import exceeds the 1 MiB limit");
     }
-    let result = runtime.block_on(async {
-        // Core operations share account files and may switch default profiles.
-        let _guard = lock.lock().await;
-        dispatch(request.method(), &path, &body).await
-    });
+    let result =
+        runtime.block_on(async { dispatch(context, request.method(), &path, &body).await });
     match result {
         Ok(value) => respond(request, 200, "application/json", &value.to_string()),
         Err((status, message)) => error(request, status, &message),
@@ -505,6 +694,8 @@ pub async fn serve(args: ServeArgs) -> anyhow::Result<()> {
         .to_ip()
         .context("Expected TCP listener")?
         .port();
+    let service = ApiService::open().map_err(anyhow::Error::msg)?;
+    service.restore().await;
     eprintln!("Cockpit browser UI: http://127.0.0.1:{port}");
     if supplied.is_none() {
         eprintln!("Access token: {token}");
@@ -513,33 +704,57 @@ pub async fn serve(args: ServeArgs) -> anyhow::Result<()> {
     }
     eprintln!("Account operations affect this server's OS user. Press Ctrl+C to stop.");
     let stopping = Arc::new(AtomicBool::new(false));
-    let lock = Arc::new(tokio::sync::Mutex::new(()));
+    let context = Arc::new(WebContext {
+        service,
+        operations: Arc::new(tokio::sync::Mutex::new(())),
+        refresh: Arc::new(tokio::sync::Mutex::new(RefreshJob::default())),
+        refresh_task: tokio::sync::Mutex::new(None),
+    });
     let mut workers = tokio::task::JoinSet::new();
     for _ in 0..WORKERS {
-        let (server, stopping, token, lock, runtime) = (
+        let (server, stopping, token, context, runtime) = (
             server.clone(),
             stopping.clone(),
             token.clone(),
-            lock.clone(),
+            context.clone(),
             tokio::runtime::Handle::current(),
         );
         workers.spawn_blocking(move || {
             while !stopping.load(Ordering::Relaxed) {
                 match server.recv() {
-                    Ok(request) => handle(request, &token, &runtime, &lock),
+                    Ok(request) => handle(request, &token, &runtime, &context),
                     Err(_) => break,
                 }
             }
         });
     }
     let result = tokio::select! {
-        signal = tokio::signal::ctrl_c() => signal.context("Listen for Ctrl+C"),
+        signal = shutdown_signal() => signal.context("Listen for shutdown"),
         worker = workers.join_next() => Err(anyhow::anyhow!("Browser worker exited unexpectedly: {worker:?}")),
     };
+    if let Some(task) = context.refresh_task.lock().await.take() {
+        task.abort();
+        let _ = task.await;
+    }
     stopping.store(true, Ordering::Relaxed);
     for _ in 0..WORKERS {
         server.unblock();
     }
     while workers.join_next().await.is_some() {}
+    context.service.shutdown().await;
     result
+}
+
+async fn shutdown_signal() -> std::io::Result<()> {
+    #[cfg(unix)]
+    {
+        let mut terminate =
+            tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate())?;
+        tokio::select! {
+            result = tokio::signal::ctrl_c() => result,
+            _ = terminate.recv() => Ok(()),
+        }
+    }
+    #[cfg(not(unix))]
+    tokio::signal::ctrl_c().await
 }

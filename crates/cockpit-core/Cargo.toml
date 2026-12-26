@@ -10,6 +10,7 @@ default = ["desktop"]
 desktop = ["dep:tauri", "dep:tauri-plugin-notification", "dep:mac-notification-sys"]
 
 [dependencies]
+axum = { version = "0.8", default-features = false, features = ["http1", "tokio", "json"] }
 serde.workspace = true
 serde_json = { workspace = true, features = ["raw_value"] }
 anyhow.workspace = true

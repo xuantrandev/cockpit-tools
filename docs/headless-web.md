@@ -13,11 +13,13 @@ This initial web interface has a smaller feature set than the desktop app.
 | Switch the server's default client profile | Yes | Yes, with Cursor installed | Desktop required |
 | Identify the active account in the server's default profile | Yes | Yes | — |
 | Prepare an account's CLI instance and copy its launch command | Yes | — | — |
+| Manage a headless API service pool and start/stop its gateway | Yes | — | — |
+| Reload status for all saved accounts in one batch | Yes | Yes | Yes |
 
 OAuth sign-in, desktop windows/tray, automatic refresh jobs, other providers,
-instance editing, and the Codex API Service are not included in this web
+instance editing, and advanced desktop gateway features are not included in this web
 interface. Import accounts exported by Cockpit; Codex also accepts `auth.json`.
-Quota information remains unchanged until you select **Refresh quota**.
+Quota information remains unchanged until you select **Refresh quota** or **Reload all account status**.
 
 ## Install a Debian package
 
@@ -104,6 +106,77 @@ instance, creating one under `instances/codex/cli-*` in the Cockpit data
 directory when needed. Run the command in a shell on the server. It uses that
 instance's `CODEX_HOME` and adds loopback addresses to the shell's proxy bypass
 lists.
+
+## API service and refreshing all accounts
+
+The **API Service** panel runs a gateway inside `cockpit-cli serve`; no desktop
+application, GTK, or display server is required. Import saved Codex accounts,
+select **Add to pool**, then **Start service**. The panel shows the actual
+listener status, its local Base URL, and every pool member. **Reload status**
+checks it immediately; visible pages also poll automatically.
+
+Select **Show connection details** and **Copy API key** to configure your API
+client with the displayed Base URL and service key. This key is independent of
+the browser access token. Connection details require browser authentication;
+ordinary status responses exclude keys and upstream credentials.
+
+The service defaults to **Local only** (`127.0.0.1`). To allow LAN API clients,
+stop the service, select **Local + LAN**, choose an **API port**, select **Save
+settings**, then start it again. LAN mode binds to all IPv4 interfaces
+(`0.0.0.0`). On other devices, replace `127.0.0.1` in the displayed Base URL with
+the server's LAN IP and use the service API key. Allow the chosen port through
+the host firewall as needed. Port `0` assigns an available port on the next start;
+the assigned port is then saved. In Local only mode, forward the displayed port
+through SSH for remote API clients. **Stop service** stops inference while
+leaving the browser UI available. **Remove from pool** keeps the saved account and credentials.
+
+The headless gateway supports `GET /v1/models`, `POST /v1/responses`, and
+`POST /v1/chat/completions`, including streaming. Responses accounts and Codex
+OAuth accounts use Responses; Chat Completions providers use their native
+endpoint. Eligible accounts rotate per request, and credentials refresh through
+the shared account store. A possibly executed request is never replayed against
+another account. Provider failures retain their HTTP status with a generic
+error message; use individual account refresh to diagnose authorization issues.
+
+This is a separate headless pool, stored in `headless_api_service.json` in the
+selected Cockpit data directory with user-only permissions. It does not alter
+the desktop gateway's configuration or take over client profiles. The assigned
+port, access scope, pool, service key, and enabled preference persist. An enabled
+gateway restarts with `cockpit-cli serve`; exiting the web process also stops its gateway.
+Existing configuration files without `access_scope` keep Local only access.
+For file-based setup, stop the web process and set `"access_scope": "lan"` and
+`"port": 1455` in `headless_api_service.json`, preserving its other fields.
+The browser management server continues to use loopback and SSH/code-server
+access independently of this API gateway setting.
+Only one web process can own a data directory at a time. A busy configured port
+produces a visible error instead of silently moving the service.
+
+Agent identity, ChatGPT web sessions, linked desktop-only credentials, protocol
+conversion, desktop account proxies, named pools, budgets, and advanced desktop
+routing are outside this headless gateway. Unsupported account types show a
+reason and cannot be added. Direct account proxy URLs are honored.
+
+**Reload all account status** refreshes every saved account across **Codex,
+Cursor, and GitHub Copilot**, including accounts outside the service pool,
+current platform tab, or search filter. It runs in the background, shows progress
+and individual results, and continues after failures. Existing provider refresh
+functions control the available quota/status information; API key accounts may
+have no provider quota to display. Requests run one account at a time, each with
+a 90-second deadline. Duplicate batches are rejected. Failed refreshes retain
+saved credentials and prior quota data where the provider refresh supports it.
+The final results remain available until another batch or server restart.
+
+Management endpoints use the existing bearer token and origin checks:
+
+- `GET /api/api-service`: status and saved account eligibility/membership.
+- `GET /api/api-service/connection`: service Base URL and key.
+- `POST /api/api-service/start` and `/stop`: lifecycle controls.
+- `POST /api/api-service/config`: while stopped, save
+  `{"access_scope":"lan","port":1455}` (scope: `localhost` or `lan`, port: 0–65535).
+  Invalid settings return 400; changes while running return 409.
+- `POST /api/api-service/accounts/add` and `/remove`: JSON `account_ids` arrays.
+- `POST /api/accounts/refresh-all`: start a refresh batch.
+- `GET /api/accounts/refresh-all`: progress and per-account results.
 
 ## Open from another computer
 

@@ -1,6 +1,6 @@
 const $ = (selector) => document.querySelector(selector);
 const names = { codex: 'Codex', cursor: 'Cursor', copilot: 'GitHub Copilot' };
-const state = { token: '', platform: 'codex', accounts: [], activeAccountId: null, busy: false };
+const state = { token: '', platform: 'codex', accounts: [], activeAccountId: null, busy: false, service: null, refreshing: false, session: 0 };
 const maxBytes = 1024 * 1024;
 
 function status(message, isError = false) {
@@ -17,7 +17,15 @@ function showCodexCommand(command = '', account = '') {
 }
 
 function disconnect() {
+  state.session += 1;
   state.token = '';
+  state.service = null;
+  state.refreshing = false;
+  $('#service-key').value = '';
+  $('#service-details').hidden = true;
+  $('#service-accounts').replaceChildren();
+  $('#refresh-panel').hidden = true;
+  $('#refresh-results').replaceChildren();
   state.accounts = [];
   state.activeAccountId = null;
   showCodexCommand();
@@ -31,8 +39,8 @@ function disconnect() {
   $('#token').focus();
 }
 
-async function api(path, body, timeoutMs = 180_000) {
-  const response = await fetch(`./api/accounts/${state.platform}${path}`, {
+async function request(path, body, timeoutMs = 180_000) {
+  const response = await fetch(`./api/${path}`, {
     method: body === undefined ? 'GET' : 'POST',
     headers: { Authorization: `Bearer ${state.token}`, ...(body === undefined ? {} : { 'Content-Type': 'application/json' }) },
     body,
@@ -47,11 +55,104 @@ async function api(path, body, timeoutMs = 180_000) {
   return data;
 }
 
+function api(path, body, timeoutMs) {
+  return request(`accounts/${state.platform}${path}`, body, timeoutMs);
+}
+
+function updateControls() {
+  if (state.busy) return;
+  $('#refresh-all').disabled = state.refreshing;
+  if (state.service) {
+    $('#service-start').disabled = state.service.running || !state.service.member_count;
+    $('#service-stop').disabled = !state.service.running && !state.service.enabled;
+    for (const id of ['service-scope', 'service-port', 'service-save']) $(`#${id}`).disabled = state.service.running;
+  }
+}
+
+async function loadService() {
+  const session = state.session;
+  const service = await request('api-service');
+  if (!state.token || state.session !== session) return;
+  const previous = state.service;
+  state.service = service;
+  if (!previous || previous.access_scope !== service.access_scope || previous.port !== service.port) {
+    $('#service-scope').value = service.access_scope;
+    $('#service-port').value = service.port;
+  }
+  $('#service-network-hint').textContent = service.access_scope === 'lan'
+    ? 'LAN enabled: use this server’s LAN IP in place of 127.0.0.1 in the Base URL, and allow the API port through its firewall. Stop the service to change settings.'
+    : 'Local access only. Stop the service to change settings. Port 0 assigns an available port on next start.';
+  $('#service-status').textContent = service.running ? 'Running' : service.error ? 'Error' : 'Stopped';
+  $('#service-endpoint').textContent = service.port ? `Base URL: ${service.base_url} · ${service.member_count} pool members` : `Port assigned on first start · ${service.member_count} pool members`;
+  $('#service-error').textContent = service.error || '';
+  $('#service-error').hidden = !service.error;
+  const list = $('#service-accounts');
+  list.replaceChildren();
+  if (!service.accounts.length) {
+    const empty = document.createElement('p');
+    empty.textContent = 'Import saved Codex accounts below, then add them to the service pool.';
+    list.append(empty);
+  }
+  for (const account of service.accounts) {
+    const row = document.createElement('div');
+    row.className = 'service-member';
+    const info = document.createElement('div');
+    const name = document.createElement('span');
+    name.textContent = account.email;
+    const detail = document.createElement('small');
+    detail.textContent = [account.member ? 'In pool' : 'Saved account', account.reason].filter(Boolean).join(' · ');
+    info.append(name, detail);
+    const button = document.createElement('button');
+    button.type = 'button';
+    button.textContent = account.member ? 'Remove from pool' : 'Add to pool';
+    button.disabled = state.busy || (!account.member && !account.eligible);
+    if (!account.member && !account.eligible) button.dataset.ineligible = 'true';
+    button.addEventListener('click', () => void run(async () => {
+      const result = await request(`api-service/accounts/${account.member ? 'remove' : 'add'}`, JSON.stringify({ account_ids: [account.id] }));
+      await loadService();
+      const skipped = result.skipped_accounts || [];
+      status(skipped.length ? skipped.map(a => a.reason).join('; ') : account.member ? 'Removed from pool. Saved account retained.' : 'Added to service pool.', skipped.length > 0);
+    }));
+    row.append(info, button);
+    list.append(row);
+  }
+  updateControls();
+}
+
+function renderRefresh(job) {
+  state.refreshing = job.running;
+  $('#refresh-panel').hidden = false;
+  const failures = job.results.filter(result => !result.success);
+  $('#refresh-progress').textContent = `${job.running ? 'Refreshing' : 'Finished'} · ${job.completed}/${job.total} accounts · ${failures.length} failed`;
+  $('#refresh-meter').max = Math.max(job.total, 1);
+  $('#refresh-meter').value = job.completed;
+  const list = $('#refresh-results');
+  list.replaceChildren();
+  for (const result of job.results) {
+    const item = document.createElement('li');
+    item.textContent = `${names[result.platform] || result.platform} · ${result.account_id || 'Account list'}: ${result.success ? (result.note || 'Updated') : result.error}`;
+    list.append(item);
+  }
+  updateControls();
+}
+
+async function loadRefresh() {
+  const session = state.session;
+  const job = await request('accounts/refresh-all');
+  if (!state.token || state.session !== session) return;
+  const wasRunning = state.refreshing;
+  if (job.running || job.total || job.results.length || wasRunning) renderRefresh(job);
+  if (wasRunning && !job.running && !state.busy) {
+    await load();
+    status('All account status refresh finished. See results above.');
+  }
+}
+
 async function run(operation) {
   if (state.busy) return;
   state.busy = true;
   document.body.setAttribute('aria-busy', 'true');
-  for (const control of document.querySelectorAll('button, input, textarea')) control.disabled = true;
+  for (const control of document.querySelectorAll('button, input, textarea, select')) control.disabled = true;
   status('Working…');
   try {
     await operation();
@@ -60,7 +161,9 @@ async function run(operation) {
   } finally {
     state.busy = false;
     document.body.removeAttribute('aria-busy');
-    for (const control of document.querySelectorAll('button, input, textarea')) control.disabled = false;
+    for (const control of document.querySelectorAll('button, input, textarea, select')) control.disabled = false;
+    for (const button of document.querySelectorAll('#service-accounts button[data-ineligible]')) button.disabled = true;
+    updateControls();
   }
 }
 
@@ -161,6 +264,8 @@ $('#connect-form').addEventListener('submit', (event) => {
     $('#login').hidden = true;
     $('#workspace').hidden = false;
     $('#disconnect').hidden = false;
+    await loadService();
+    await loadRefresh();
     status('Connected to your server.');
   });
 });
@@ -227,6 +332,65 @@ $('#import-form').addEventListener('submit', (event) => {
     $('#import-json').value = '';
     $('#import-file').value = '';
     await load();
+    await loadService();
     status(`Imported ${result.imported} account${result.imported === 1 ? '' : 's'}.`);
   });
 });
+
+$('#service-config').addEventListener('submit', (event) => {
+  event.preventDefault();
+  const settings = { access_scope: $('#service-scope').value, port: Number($('#service-port').value) };
+  void run(async () => {
+    await request('api-service/config', JSON.stringify(settings));
+    await loadService();
+    status('API service settings saved. Start the service to apply them.');
+  });
+});
+$('#service-reload').addEventListener('click', () => void run(async () => { await loadService(); status('Service status updated.'); }));
+for (const action of ['start', 'stop']) {
+  $(`#service-${action}`).addEventListener('click', () => void run(async () => {
+    try {
+      await request(`api-service/${action}`, '{}');
+    } finally {
+      await loadService();
+    }
+    status(action === 'start' ? 'API service started.' : 'API service stopped.');
+  }));
+}
+$('#service-connection').addEventListener('click', () => void run(async () => {
+  if (!$('#service-details').hidden) {
+    $('#service-details').hidden = true;
+    $('#service-key').value = '';
+    return;
+  }
+  const details = await request('api-service/connection');
+  $('#service-key').value = details.api_key;
+  $('#service-details').hidden = false;
+  status('Service connection details ready.');
+}));
+$('#service-copy').addEventListener('click', async () => {
+  const key = $('#service-key');
+  try { await navigator.clipboard.writeText(key.value); status('API key copied.'); }
+  catch { key.focus(); key.select(); status('API key selected. Use your keyboard shortcut to copy it.'); }
+});
+$('#refresh-all').addEventListener('click', () => void run(async () => {
+  const job = await request('accounts/refresh-all', '{}');
+  renderRefresh(job);
+  status(job.running ? 'Refreshing all saved accounts across Codex, Cursor, and GitHub Copilot.' : 'No saved accounts to refresh.');
+}));
+
+async function poll() {
+  try {
+    if (state.token && !state.busy && !document.hidden) {
+      await loadService();
+      await loadRefresh();
+    }
+  } catch (error) {
+    if (state.token) {
+      $('#service-status').textContent = 'Unknown';
+      $('#service-error').textContent = error.message || 'Could not reload status. Retry when the server is available.';
+      $('#service-error').hidden = false;
+    }
+  } finally { setTimeout(poll, 3000); }
+}
+setTimeout(poll, 3000);

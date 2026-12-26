@@ -202,6 +202,41 @@ printf '%s\\n' '{"status":"restarted","pid":42}'
     assert.match(await evaluate('document.querySelector("#status").textContent'), /Codex restarted/);
     assert.equal(fs.readFileSync(restartLog, 'utf8'), 'app-server\ndaemon\nrestart\n');
   }
+  assert.equal(await evaluate('document.querySelector("#service-status").textContent'), 'Stopped');
+  await click('#service-accounts button');
+  await ready();
+  assert.match(await evaluate('document.querySelector("#service-accounts").textContent'), /In pool/);
+  assert.equal(await evaluate('document.querySelector("#service-scope").value'), 'localhost');
+  await evaluate('document.querySelector("#service-scope").value = "lan"');
+  await fill('#service-port', '0');
+  await click('#service-save');
+  await ready();
+  assert.match(await evaluate('document.querySelector("#status").textContent'), /settings saved/);
+  await click('#service-reload');
+  await ready();
+  assert.equal(await evaluate('document.querySelector("#service-scope").value'), 'lan');
+  await click('#service-start');
+  await ready();
+  assert.equal(await evaluate('document.querySelector("#service-save").disabled'), true);
+  assert.match(await evaluate('document.querySelector("#service-network-hint").textContent'), /server’s LAN IP/);
+  assert.equal(await evaluate('document.querySelector("#service-status").textContent'), 'Running');
+  await click('#service-connection');
+  await ready();
+  assert.match(await evaluate('document.querySelector("#service-key").value'), /^sk-cockpit-/);
+  await click('#service-stop');
+  await ready();
+  assert.equal(await evaluate('document.querySelector("#service-status").textContent'), 'Stopped');
+  assert.equal(await evaluate('document.querySelector("#service-save").disabled'), false);
+  await evaluate('document.querySelector("#service-scope").value = "localhost"');
+  await click('#service-save');
+  await ready();
+  await click('#service-accounts button');
+  await ready();
+  assert.equal(await evaluate('document.querySelectorAll(".account").length'), 2);
+  await click('#refresh-all');
+  await ready();
+  await waitFor(() => evaluate('document.querySelector("#refresh-progress").textContent.startsWith("Finished")'), 'all account refresh');
+  assert.match(await evaluate('document.querySelector("#refresh-progress").textContent'), /2\/2 accounts/);
   await fill('#search', 'no-match');
   await evaluate('document.querySelector("#search").dispatchEvent(new Event("input"))');
   assert.equal(await evaluate('document.querySelectorAll(".account").length'), 0);
@@ -239,6 +274,7 @@ printf '%s\\n' '{"status":"restarted","pid":42}'
   }
   await click('#disconnect');
   assert.equal(await evaluate('document.querySelector("#workspace").hidden'), true);
+  assert.equal(await evaluate('document.querySelector("#service-key").value'), '');
   assert.equal(await evaluate('document.querySelector("#codex-command").value'), '');
   assert.equal(await evaluate('document.querySelector("#import-json").value'), '');
   assert.deepEqual(errors, []);
@@ -253,7 +289,7 @@ printf '%s\\n' '{"status":"restarted","pid":42}'
     assert.ok(proxyRequests.every(request => request.url.startsWith('/proxy/1422/') || request.url === '/favicon.ico'));
     console.log('Proxy checks passed: relative assets and authenticated GET/POST requests under /proxy/1422/.');
   }
-  console.log('Browser checks passed: authentication, imports, file upload, switching, search, platform tabs, mobile layout, disconnect.');
+  console.log('Browser checks passed: authentication, imports, file upload, switching, search, platform tabs, mobile layout, service pool, start/stop, all-account refresh, disconnect.');
 }
 
 main().catch(error => { console.error(error); process.exitCode = 1; }).finally(async () => {

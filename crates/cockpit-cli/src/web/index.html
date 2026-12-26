@@ -30,9 +30,27 @@
           <div><span class="eyebrow">SERVER WORKSPACE</span><h1 id="workspace-title">Your accounts.</h1><p>One place to manage your developer tools.</p></div>
           <div class="heading-actions">
             <button id="reload">Reload list</button>
+            <button id="refresh-all" type="button">Reload all account status</button>
             <button id="restart-codex" type="button">Restart Codex</button>
           </div>
         </div>
+        <section id="api-service" class="panel service-panel" aria-labelledby="service-title">
+          <div class="service-heading"><div><span class="eyebrow">HEADLESS GATEWAY</span><h2 id="service-title">API Service <span id="service-status" class="badge">Loading</span></h2></div>
+            <div class="actions"><button id="service-reload" type="button">Reload status</button><button id="service-start" class="primary" type="button">Start service</button><button id="service-stop" type="button">Stop service</button></div>
+          </div>
+          <p id="service-endpoint"></p><p id="service-error" class="warning" role="status" hidden></p>
+          <form id="service-config" class="service-config">
+            <label for="service-scope">Access scope<select id="service-scope"><option value="localhost">Local only</option><option value="lan">Local + LAN</option></select></label>
+            <label for="service-port">API port<input id="service-port" type="number" min="0" max="65535" step="1" required value="0"></label>
+            <button id="service-save" type="submit">Save settings</button>
+          </form>
+          <p id="service-network-hint" class="hint">Stop the service to change settings. Port 0 assigns an available port on next start.</p>
+          <div class="actions"><button id="service-connection" type="button">Show connection details</button></div>
+          <div id="service-details" hidden><label for="service-key">Service API key</label><input id="service-key" type="password" readonly autocomplete="off" aria-label="Service API key"><button id="service-copy" type="button">Copy API key</button><p class="hint">Use this key with the Base URL above. For LAN access, replace 127.0.0.1 in the Base URL with this server’s LAN IP.</p></div>
+          <p class="hint">Add saved Codex accounts to the pool. Removing a member keeps the saved account. Protocols: Responses for OAuth/Responses accounts; Chat Completions for matching API key providers.</p>
+          <div id="service-accounts" aria-live="polite"></div>
+        </section>
+        <section id="refresh-panel" class="panel refresh-panel" hidden aria-labelledby="refresh-title"><h2 id="refresh-title">All account status</h2><p id="refresh-progress" role="status"></p><progress id="refresh-meter" max="1" value="0"></progress><ul id="refresh-results"></ul></section>
         <nav id="platforms" aria-label="Account platform">
           <button data-platform="codex" aria-pressed="true">Codex</button>
           <button data-platform="cursor" aria-pressed="false">Cursor</button>

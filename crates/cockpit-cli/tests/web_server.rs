@@ -548,3 +548,567 @@ fn imports_accounts_without_returning_credentials_and_switches_codex_headlessly(
         409
     );
 }
+
+fn gateway_request(port: u16, method: &str, path: &str, key: &str, body: &str) -> (u16, String) {
+    let mut stream = TcpStream::connect(("127.0.0.1", port)).unwrap();
+    stream
+        .set_read_timeout(Some(Duration::from_secs(10)))
+        .unwrap();
+    write!(stream, "{method} {path} HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nAuthorization: Bearer {key}\r\nCookie: private-browser-cookie\r\nContent-Type: application/json\r\nConnection: close\r\nContent-Length: {}\r\n\r\n{body}", body.len()).unwrap();
+    let mut response = String::new();
+    stream.read_to_string(&mut response).unwrap();
+    let (head, body) = response.split_once("\r\n\r\n").unwrap();
+    let status = head.split_whitespace().nth(1).unwrap().parse().unwrap();
+    let body = if head
+        .to_ascii_lowercase()
+        .contains("transfer-encoding: chunked")
+    {
+        let (mut rest, mut result) = (body, String::new());
+        loop {
+            let (size, data) = rest.split_once("\r\n").unwrap();
+            let size = usize::from_str_radix(size.split(';').next().unwrap(), 16).unwrap();
+            if size == 0 {
+                break;
+            }
+            result.push_str(&data[..size]);
+            rest = &data[size + 2..];
+        }
+        result
+    } else {
+        body.to_owned()
+    };
+    (status, body)
+}
+
+#[test]
+fn manages_headless_pool_and_proxies_authenticated_requests_without_changing_profiles() {
+    let mut server = TestServer::start();
+    let (_, initial) = server.api("GET", "/api/api-service", "");
+    assert_eq!(initial["running"], false);
+    assert_eq!(server.api("POST", "/api/api-service/start", "{}").0, 409);
+    assert_eq!(
+        server
+            .request("GET", "/api/api-service/connection", &[], "")
+            .0,
+        401
+    );
+    let upstream = tiny_http::Server::http("127.0.0.1:0").unwrap();
+    let upstream_port = upstream.server_addr().to_ip().unwrap().port();
+    let upstream_key = "sk-pool-fixture-upstream-secret";
+    let (_, imported) = server.api(
+        "POST",
+        "/api/accounts/codex/import",
+        &json!({
+            "auth_mode": "apikey", "OPENAI_API_KEY": upstream_key,
+            "api_base_url": format!("http://127.0.0.1:{upstream_port}/prefix/v1")
+        })
+        .to_string(),
+    );
+    assert_eq!(imported["imported"], 1, "{imported}");
+    let (_, saved) = server.api("GET", "/api/accounts/codex", "");
+    let id = saved["accounts"][0]["id"].as_str().unwrap();
+    let (_, added) = server.api(
+        "POST",
+        "/api/api-service/accounts/add",
+        &json!({"account_ids": [id, id, "missing-id", "../../arbitrary"]}).to_string(),
+    );
+    assert_eq!(
+        added["added_account_ids"].as_array().unwrap().len(),
+        1,
+        "{added}"
+    );
+    assert_eq!(added["skipped_accounts"].as_array().unwrap().len(), 2);
+    let (_, connection) = server.api("GET", "/api/api-service/connection", "");
+    let service_key = connection["api_key"].as_str().unwrap().to_owned();
+    assert_ne!(service_key, upstream_key);
+    for _ in 0..2 {
+        assert_eq!(server.api("POST", "/api/api-service/start", "{}").0, 200);
+    }
+    let (_, running) = server.api("GET", "/api/api-service", "");
+    assert_eq!(running["running"], true);
+    assert!(!running.to_string().contains(&service_key));
+    assert!(!running.to_string().contains(upstream_key));
+    let port = running["port"].as_u64().unwrap() as u16;
+    #[cfg(unix)]
+    {
+        server.restart();
+        let (_, restored) = server.api("GET", "/api/api-service", "");
+        assert_eq!(restored["running"], true);
+        assert_eq!(restored["port"], port);
+        let (_, details) = server.api("GET", "/api/api-service/connection", "");
+        assert_eq!(details["api_key"], service_key);
+    }
+    assert_eq!(gateway_request(port, "GET", "/v1/models", TOKEN, "").0, 401);
+    let mock = std::thread::spawn(move || {
+        for expected in [
+            "/prefix/v1/models",
+            "/prefix/v1/responses",
+            "/prefix/v1/responses",
+        ] {
+            let mut request = upstream
+                .recv_timeout(Duration::from_secs(10))
+                .unwrap()
+                .unwrap();
+            assert_eq!(request.url(), expected);
+            assert!(request
+                .headers()
+                .iter()
+                .any(|h| h.field.equiv("Authorization")
+                    && h.value.as_str() == format!("Bearer {upstream_key}")));
+            assert!(!request.headers().iter().any(|h| h.field.equiv("Cookie")));
+            let mut body = String::new();
+            request.as_reader().read_to_string(&mut body).unwrap();
+            let (status, content_type, response) = if body.contains("reject-model") {
+                (
+                    429,
+                    "application/json",
+                    format!("{{\"error\":\"{upstream_key}\"}}"),
+                )
+            } else if expected.ends_with("models") {
+                (
+                    200,
+                    "application/json",
+                    r#"{"object":"list","data":[{"id":"fixture-model"}]}"#.into(),
+                )
+            } else {
+                assert!(body.contains("fixture-model"));
+                (200, "text/event-stream", "data: {\"type\":\"response.completed\",\"response\":{\"id\":\"resp_fixture\"}}\n\ndata: [DONE]\n\n".into())
+            };
+            request
+                .respond(
+                    tiny_http::Response::from_string(response)
+                        .with_status_code(status)
+                        .with_header(
+                            tiny_http::Header::from_bytes("Content-Type", content_type).unwrap(),
+                        ),
+                )
+                .unwrap();
+        }
+    });
+    let (status, models) = gateway_request(port, "GET", "/v1/models", &service_key, "");
+    assert_eq!(status, 200, "{models}");
+    assert!(models.contains("fixture-model"));
+    let (status, streamed) = gateway_request(
+        port,
+        "POST",
+        "/v1/responses",
+        &service_key,
+        r#"{"model":"fixture-model","input":"hello","stream":true}"#,
+    );
+    assert_eq!(status, 200, "{streamed}");
+    assert!(streamed.contains("resp_fixture") && streamed.contains("[DONE]"));
+    let (status, rejected) = gateway_request(
+        port,
+        "POST",
+        "/v1/responses",
+        &service_key,
+        r#"{"model":"reject-model","input":"hello"}"#,
+    );
+    assert_eq!(status, 429);
+    assert!(!rejected.contains(upstream_key));
+    mock.join().unwrap();
+    assert!(!server
+        ._profile
+        .path()
+        .join(CODEX_PROFILE)
+        .join("auth.json")
+        .exists());
+    let (_, removed) = server.api(
+        "POST",
+        "/api/api-service/accounts/remove",
+        &json!({"account_ids": [id]}).to_string(),
+    );
+    assert_eq!(removed["removed_account_ids"], json!([id]));
+    let (_, saved) = server.api("GET", "/api/accounts/codex", "");
+    assert_eq!(saved["accounts"].as_array().unwrap().len(), 1);
+    assert_eq!(
+        gateway_request(port, "GET", "/v1/models", &service_key, "").0,
+        503
+    );
+    for _ in 0..2 {
+        assert_eq!(server.api("POST", "/api/api-service/stop", "{}").0, 200);
+    }
+    assert!(TcpStream::connect(("127.0.0.1", port)).is_err());
+    let config: Value = serde_json::from_slice(
+        &std::fs::read(server._profile.path().join("headless_api_service.json")).unwrap(),
+    )
+    .unwrap();
+    assert_eq!(config["enabled"], false);
+    assert_eq!(config["account_ids"], json!([]));
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        assert_eq!(
+            std::fs::metadata(server._profile.path().join("headless_api_service.json"))
+                .unwrap()
+                .permissions()
+                .mode()
+                & 0o777,
+            0o600
+        );
+    }
+}
+
+#[test]
+fn reports_occupied_ports_and_restores_enabled_service_on_startup() {
+    let occupied = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = occupied.local_addr().unwrap().port();
+    let server = TestServer::start_with(|_, root| {
+        std::fs::write(root.join("headless_api_service.json"), json!({
+            "enabled": true, "port": port, "api_key": "sk-service-test-only-persistent-key-1234567890",
+            "account_ids": ["saved-account-no-longer-exists"]
+        }).to_string()).unwrap();
+    });
+    let (_, status) = server.api("GET", "/api/api-service", "");
+    assert_eq!(status["enabled"], true);
+    assert_eq!(status["running"], false);
+    assert!(status["error"].as_str().unwrap().contains("bind"));
+    assert_eq!(status["accounts"][0]["member"], true);
+    assert_eq!(status["accounts"][0]["eligible"], false);
+    assert_eq!(server.api("POST", "/api/api-service/start", "{}").0, 409);
+    drop(occupied);
+    assert_eq!(server.api("POST", "/api/api-service/start", "{}").0, 200);
+    let (_, status) = server.api("GET", "/api/api-service", "");
+    assert_eq!(status["running"], true);
+    assert_eq!(status["error"], Value::Null);
+    assert_eq!(server.api("POST", "/api/api-service/stop", "{}").0, 200);
+}
+
+#[test]
+fn refresh_all_handles_empty_accounts_and_ignores_current_platform_filters() {
+    let server = TestServer::start();
+    let (_, empty) = server.api("POST", "/api/accounts/refresh-all", "{}");
+    assert_eq!(empty["total"], 0);
+    assert_eq!(empty["running"], false);
+    for key in [
+        "sk-refresh-all-fixture-key-one",
+        "sk-refresh-all-fixture-key-two",
+    ] {
+        assert_eq!(
+            server
+                .api(
+                    "POST",
+                    "/api/accounts/codex/import",
+                    &json!({"auth_mode": "apikey", "OPENAI_API_KEY": key}).to_string()
+                )
+                .0,
+            200
+        );
+    }
+    let (status, job) = server.api("POST", "/api/accounts/refresh-all", "{}");
+    assert_eq!(status, 200, "{job}");
+    assert_eq!(job["total"], 2);
+    let mut completed = Value::Null;
+    for _ in 0..100 {
+        let (status, progress) = server.api("GET", "/api/accounts/refresh-all", "");
+        assert_eq!(status, 200);
+        if progress["running"] == false {
+            completed = progress;
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    assert_eq!(completed["completed"], 2, "{completed}");
+    assert_eq!(completed["results"].as_array().unwrap().len(), 2);
+    assert!(completed["results"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .all(|v| v["platform"] == "codex"));
+    assert!(!completed.to_string().contains("sk-refresh-all"));
+    assert_eq!(
+        server
+            .request(
+                "POST",
+                "/api/accounts/refresh-all",
+                &[("Content-Type", "application/json")],
+                "{}"
+            )
+            .0,
+        401
+    );
+}
+
+#[cfg(unix)]
+impl TestServer {
+    fn restart(&mut self) {
+        assert!(Command::new("kill")
+            .args(["-TERM", &self.child.id().to_string()])
+            .status()
+            .unwrap()
+            .success());
+        assert!(self.child.wait().unwrap().success());
+        self.child = Command::new(env!("CARGO_BIN_EXE_cockpit-cli"))
+            .args(["serve", "--port", "0"])
+            .env("COCKPIT_WEB_TOKEN", TOKEN)
+            .env("COCKPIT_TOOLS_DATA_DIR", self._profile.path())
+            .env("CODEX_HOME", self._profile.path().join(CODEX_PROFILE))
+            .stdout(Stdio::null())
+            .stderr(Stdio::piped())
+            .spawn()
+            .unwrap();
+        let mut stderr = BufReader::new(self.child.stderr.take().unwrap());
+        let mut address = String::new();
+        stderr.read_line(&mut address).unwrap();
+        self.port = address.trim().rsplit(':').next().unwrap().parse().unwrap();
+        std::thread::spawn(move || {
+            let _ = std::io::copy(&mut stderr, &mut std::io::sink());
+        });
+    }
+}
+
+#[test]
+fn refresh_all_includes_every_provider_and_preserves_data_on_partial_failure() {
+    // Provider requests terminate at a local rejecting proxy; no credentials or
+    // network traffic leave the host during this test.
+    let proxy = tiny_http::Server::http("127.0.0.1:0").unwrap();
+    let port = proxy.server_addr().to_ip().unwrap().port();
+    let stop = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let stopping = stop.clone();
+    let worker = std::thread::spawn(move || {
+        while !stopping.load(std::sync::atomic::Ordering::Relaxed) {
+            if let Some(request) = proxy.recv_timeout(Duration::from_millis(50)).unwrap() {
+                std::thread::sleep(Duration::from_millis(200));
+                request.respond(tiny_http::Response::empty(502)).unwrap();
+            }
+        }
+    });
+    let server = TestServer::start_with(|command, _| {
+        command
+            .env("HTTPS_PROXY", format!("http://127.0.0.1:{port}"))
+            .env("HTTP_PROXY", format!("http://127.0.0.1:{port}"))
+            .env("ALL_PROXY", format!("http://127.0.0.1:{port}"))
+            .env("NO_PROXY", "127.0.0.1,localhost")
+            .env("no_proxy", "127.0.0.1,localhost");
+    });
+    let fixtures = [
+        (
+            "codex",
+            json!({"auth_mode": "apikey", "OPENAI_API_KEY": "sk-all-provider-test-secret"}),
+        ),
+        (
+            "cursor",
+            json!({"email": "refresh@example.test", "access_token": "cursor-refresh-fixture"}),
+        ),
+        (
+            "copilot",
+            json!({"id": "refresh-copilot", "github_login": "fixture", "github_id": 1, "github_access_token": "github-refresh-fixture", "copilot_token": "copilot-refresh-fixture", "created_at": 1, "last_used": 1}),
+        ),
+    ];
+    for (platform, fixture) in fixtures {
+        let (status, response) = server.api(
+            "POST",
+            &format!("/api/accounts/{platform}/import"),
+            &fixture.to_string(),
+        );
+        assert_eq!(status, 200, "{platform}: {response}");
+    }
+    let (_, started) = server.api("POST", "/api/accounts/refresh-all", "{}");
+    assert_eq!(started["total"], 3);
+    assert_eq!(server.api("POST", "/api/accounts/refresh-all", "{}").0, 409);
+    let mut completed = Value::Null;
+    for _ in 0..200 {
+        let (_, progress) = server.api("GET", "/api/accounts/refresh-all", "");
+        if progress["running"] == false {
+            completed = progress;
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    stop.store(true, std::sync::atomic::Ordering::Relaxed);
+    worker.join().unwrap();
+    assert_eq!(completed["completed"], 3, "{completed}");
+    let results = completed["results"].as_array().unwrap();
+    for platform in ["codex", "cursor", "copilot"] {
+        assert!(results.iter().any(|result| result["platform"] == platform));
+        let (_, saved) = server.api("GET", &format!("/api/accounts/{platform}"), "");
+        assert_eq!(saved["accounts"].as_array().unwrap().len(), 1);
+    }
+    assert!(results.iter().any(|r| r["success"] == true));
+    assert!(results.iter().any(|r| r["success"] == false));
+    assert!(results
+        .iter()
+        .any(|r| r["platform"] == "cursor" && r["success"] == false));
+    assert!(results.iter().any(|r| r["platform"] == "codex"
+        && r["note"]
+            .as_str()
+            .is_some_and(|note| note.contains("unavailable"))));
+    assert!(!completed.to_string().contains("fixture"));
+}
+
+#[test]
+fn routes_chat_completions_accounts_to_their_native_endpoint() {
+    let server = TestServer::start();
+    let upstream = tiny_http::Server::http("127.0.0.1:0").unwrap();
+    let upstream_port = upstream.server_addr().to_ip().unwrap().port();
+    let (status, imported) = server.api(
+        "POST",
+        "/api/accounts/codex/import",
+        &json!({
+            "auth_mode": "apikey", "OPENAI_API_KEY": "sk-chat-fixture-key",
+            "api_base_url": format!("http://127.0.0.1:{upstream_port}/prefix/v1/chat/completions")
+        })
+        .to_string(),
+    );
+    assert_eq!(status, 200, "{imported}");
+    let (_, saved) = server.api("GET", "/api/accounts/codex", "");
+    let id = saved["accounts"][0]["id"].as_str().unwrap();
+    let (_, added) = server.api(
+        "POST",
+        "/api/api-service/accounts/add",
+        &json!({"account_ids": [id]}).to_string(),
+    );
+    assert_eq!(added["added_account_ids"], json!([id]));
+    assert_eq!(server.api("POST", "/api/api-service/start", "{}").0, 200);
+    let (_, running) = server.api("GET", "/api/api-service", "");
+    let port = running["port"].as_u64().unwrap() as u16;
+    let (_, connection) = server.api("GET", "/api/api-service/connection", "");
+    let key = connection["api_key"].as_str().unwrap();
+    assert_eq!(
+        gateway_request(
+            port,
+            "POST",
+            "/v1/responses",
+            key,
+            r#"{"model":"fixture","input":"hello"}"#
+        )
+        .0,
+        503
+    );
+    let mock = std::thread::spawn(move || {
+        let mut request = upstream
+            .recv_timeout(Duration::from_secs(10))
+            .unwrap()
+            .unwrap();
+        assert_eq!(request.url(), "/prefix/v1/chat/completions");
+        let mut body = String::new();
+        request.as_reader().read_to_string(&mut body).unwrap();
+        assert_eq!(
+            serde_json::from_str::<Value>(&body).unwrap()["messages"][0]["content"],
+            "hello"
+        );
+        request
+            .respond(
+                tiny_http::Response::from_string(
+                    r#"{"id":"chat_fixture","object":"chat.completion","choices":[]}"#,
+                )
+                .with_header(
+                    tiny_http::Header::from_bytes("Content-Type", "application/json").unwrap(),
+                ),
+            )
+            .unwrap();
+    });
+    let (status, response) = gateway_request(
+        port,
+        "POST",
+        "/v1/chat/completions",
+        key,
+        r#"{"model":"fixture","messages":[{"role":"user","content":"hello"}]}"#,
+    );
+    assert_eq!(status, 200, "{response}");
+    assert!(response.contains("chat_fixture"));
+    mock.join().unwrap();
+    assert_eq!(server.api("POST", "/api/api-service/stop", "{}").0, 200);
+}
+
+#[test]
+fn configures_headless_api_lan_scope_and_port_while_stopped() {
+    let mut server = TestServer::start_with(|_, root| {
+        std::fs::write(root.join("headless_api_service.json"), json!({
+            "enabled": false, "port": 0, "api_key": "sk-service-test-only-persistent-key-1234567890",
+            "account_ids": ["missing-saved-account"]
+        }).to_string()).unwrap();
+    });
+    let (_, initial) = server.api("GET", "/api/api-service", "");
+    assert_eq!(initial["access_scope"], "localhost");
+    assert_eq!(initial["bind_host"], "127.0.0.1");
+    assert_eq!(
+        server
+            .request(
+                "POST",
+                "/api/api-service/config",
+                &[],
+                r#"{"access_scope":"lan","port":0}"#
+            )
+            .0,
+        401
+    );
+    for invalid in [
+        json!({"access_scope":"public","port":0}),
+        json!({"access_scope":"lan","port":65536}),
+        json!({"access_scope":"lan","port":-1}),
+        json!({"access_scope":"lan","port":0,"extra":true}),
+        json!({"access_scope":"lan"}),
+    ] {
+        assert_eq!(
+            server
+                .api("POST", "/api/api-service/config", &invalid.to_string())
+                .0,
+            400
+        );
+    }
+    // A listener on another loopback IP must conflict with an all-interface bind.
+    let occupied = std::net::TcpListener::bind("127.0.0.2:0").unwrap();
+    let port = occupied.local_addr().unwrap().port();
+    assert_eq!(
+        server
+            .api(
+                "POST",
+                "/api/api-service/config",
+                &json!({"access_scope":"lan","port":port}).to_string()
+            )
+            .0,
+        200
+    );
+    assert_eq!(server.api("POST", "/api/api-service/start", "{}").0, 409);
+    drop(occupied);
+    assert_eq!(server.api("POST", "/api/api-service/start", "{}").0, 200);
+    let (_, running) = server.api("GET", "/api/api-service", "");
+    assert_eq!(running["access_scope"], "lan");
+    assert_eq!(running["bind_host"], "0.0.0.0");
+    assert_eq!(running["port"], port);
+    let mut remote = TcpStream::connect(("127.0.0.2", port)).unwrap();
+    remote
+        .set_read_timeout(Some(Duration::from_secs(5)))
+        .unwrap();
+    write!(
+        remote,
+        "GET /v1/models HTTP/1.1\r\nHost: 127.0.0.2:{port}\r\nConnection: close\r\n\r\n"
+    )
+    .unwrap();
+    let mut response = String::new();
+    remote.read_to_string(&mut response).unwrap();
+    assert!(response.starts_with("HTTP/1.1 401"), "{response}");
+    assert_eq!(
+        server
+            .api(
+                "POST",
+                "/api/api-service/config",
+                r#"{"access_scope":"localhost","port":0}"#
+            )
+            .0,
+        409
+    );
+    #[cfg(unix)]
+    {
+        server.restart();
+        let (_, restored) = server.api("GET", "/api/api-service", "");
+        assert_eq!(restored["access_scope"], "lan");
+        assert_eq!(restored["port"], port);
+        assert_eq!(restored["running"], true);
+    }
+    assert_eq!(server.api("POST", "/api/api-service/stop", "{}").0, 200);
+    assert_eq!(
+        server
+            .api(
+                "POST",
+                "/api/api-service/config",
+                &json!({"access_scope":"localhost","port":port}).to_string()
+            )
+            .0,
+        200
+    );
+    assert_eq!(server.api("POST", "/api/api-service/start", "{}").0, 200);
+    assert!(TcpStream::connect(("127.0.0.2", port)).is_err());
+    assert!(TcpStream::connect(("127.0.0.1", port)).is_ok());
+}
