@@ -69,6 +69,17 @@
             <details id="bin-panel"><summary>Bin</summary><p>Accounts moved here keep their credentials encrypted. Restore them to return them to saved accounts.</p><div id="bin-accounts" aria-live="polite"></div></details>
           </section>
           <aside class="panel import-panel" aria-labelledby="import-title">
+            <section id="codex-add" aria-labelledby="codex-add-title">
+              <h2 id="codex-add-title">Add Codex account</h2>
+              <p>Sign in with your ChatGPT account using a device code. Enable device code authorization in ChatGPT security settings if prompted.</p>
+              <button id="codex-sign-in" class="primary" type="button">Add account</button>
+              <div id="codex-sign-in-details" hidden>
+                <p>Open <a id="codex-verification" href="https://auth.openai.com/codex/device" target="_blank" rel="noopener noreferrer">Codex device sign-in</a> and enter this code:</p>
+                <label for="codex-device-code">One-time code</label><input id="codex-device-code" readonly autocomplete="off" spellcheck="false">
+                <p id="codex-sign-in-status" role="status">Waiting for authorization…</p>
+                <button id="codex-sign-in-cancel" type="button">Cancel sign-in</button>
+              </div>
+            </section>
             <span class="eyebrow">BRING YOUR ACCOUNTS</span><h2 id="import-title">Import accounts</h2>
             <p>Choose an account JSON file from your computer, or paste JSON exported by Cockpit. Codex also accepts its auth.json format.</p>
             <form id="import-form">

@@ -8,6 +8,7 @@ This initial web interface has a smaller feature set than the desktop app.
 | --- | --- | --- | --- |
 | List and search saved accounts | Yes | Yes | Yes |
 | Import Cockpit account JSON | Yes | Yes | Yes |
+| Add an account with device-code sign-in | Yes | — | — |
 | Move saved accounts to bin and restore them | Yes | Yes | Yes |
 | Refresh tokens/quota through the shared core | Yes | Yes | Yes |
 | Show available cached quota percentages | Yes | Yes | Yes |
@@ -17,9 +18,19 @@ This initial web interface has a smaller feature set than the desktop app.
 | Manage a headless API service pool and start/stop its gateway | Yes | — | — |
 | Reload status for all saved accounts in one batch | Yes | Yes | Yes |
 
-OAuth sign-in, desktop windows/tray, automatic refresh jobs, other providers,
+Browser callback OAuth sign-in, desktop windows/tray, automatic refresh jobs, other providers,
 instance editing, and advanced desktop gateway features are not included in this web
 interface. Import accounts exported by Cockpit; Codex also accepts `auth.json`.
+On the **Codex** tab, select **Add account**, open **Codex device sign-in**,
+and enter the displayed one-time code. Complete sign-in in the new tab; Cockpit
+checks authorization automatically and saves the account on the server. Enable
+device code authorization in ChatGPT security settings if prompted. The code
+expires after 15 minutes. **Cancel sign-in** discards the pending login.
+Device sign-in needs outbound access to OpenAI from the server and does not
+require a callback port, a server browser, or an installed Codex CLI. Disconnecting
+cancels the pending login. After reloading, select **Add account** again to
+resume the pending sign-in with the same code. Existing JSON imports remain available for every supported provider.
+
 Quota information remains unchanged until you select **Refresh quota** or **Reload all account status**.
 
 ## Install a Debian package
@@ -198,6 +209,10 @@ The final results remain available until another batch or server restart.
 
 Management endpoints use the existing bearer token and origin checks:
 
+- `POST /api/accounts/codex/login/start`: request a device code (one pending login).
+- `POST /api/accounts/codex/login/poll` and `/cancel`: send `{"login_id":"…"}`
+  from the start response's `loginId`. Poll returns `pending` or `completed`;
+  completed credentials are saved server-side and excluded from the response.
 - `POST /api/accounts/{platform}/{account_id}/bin`: move a saved account to bin.
 - `GET /api/accounts/{platform}/bin`: list bin summaries without credentials.
 - `POST /api/accounts/{platform}/bin/{entry_id}/restore`: restore a bin entry.
@@ -283,6 +298,7 @@ To run the same checks through a local code-server-style path proxy:
 HEADLESS_WEB_PROXY=1 HEADLESS_WEB_BROWSER=/path/to/chromium npm run test:web
 ```
 
-This covers login, imports (including file upload), switching, search, platform
+This covers login, Codex device sign-in UI with mocked provider responses, imports
+(including file upload), switching, search, platform
 tabs, mobile layout, and disconnect against an isolated server profile. No npm
 dependencies are required by the browser test itself.

@@ -1503,3 +1503,20 @@ fn bin_write_failure_keeps_the_saved_account() {
     let (_, after) = server.api("GET", "/api/accounts/codex", "");
     assert_eq!(after["accounts"][0]["id"], id);
 }
+
+#[test]
+fn codex_device_login_requires_authentication_and_a_matching_login_id() {
+    let server = TestServer::start();
+    for action in ["start", "poll", "cancel"] {
+        let path = format!("/api/accounts/codex/login/{action}");
+        let (status, _, _) =
+            server.request("POST", &path, &[("Content-Type", "application/json")], "{}");
+        assert_eq!(status, 401);
+        if action != "start" {
+            assert_eq!(server.api("POST", &path, "{}").0, 400);
+            let (status, body) = server.api("POST", &path, r#"{"login_id":"unknown"}"#);
+            assert_eq!(status, 404);
+            assert!(!body.to_string().contains("access_token"));
+        }
+    }
+}

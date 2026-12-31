@@ -15,7 +15,6 @@ use std::net::TcpListener;
 use std::net::TcpStream;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
-#[cfg(feature = "desktop")]
 use std::time::Duration;
 #[cfg(feature = "desktop")]
 use tauri::{AppHandle, Emitter};
@@ -37,19 +36,12 @@ const OAUTH_STATE_FILE: &str = "codex_oauth_pending.json";
 const OAUTH_TIMEOUT_SECONDS: i64 = 300;
 const TOKEN_REFRESH_SKEW_SECONDS: i64 = 300;
 pub const ID_TOKEN_REFRESH_LEAD_SECONDS: i64 = 10 * 60;
-#[cfg(feature = "desktop")]
 const DEVICE_USER_CODE_ENDPOINT: &str = "https://auth.openai.com/api/accounts/deviceauth/usercode";
-#[cfg(feature = "desktop")]
 const DEVICE_TOKEN_ENDPOINT: &str = "https://auth.openai.com/api/accounts/deviceauth/token";
-#[cfg(feature = "desktop")]
 const DEVICE_VERIFICATION_URL: &str = "https://auth.openai.com/codex/device";
-#[cfg(feature = "desktop")]
 const DEVICE_EXCHANGE_REDIRECT_URI: &str = "https://auth.openai.com/deviceauth/callback";
-#[cfg(feature = "desktop")]
 const DEVICE_TIMEOUT_SECONDS: u64 = 15 * 60;
-#[cfg(feature = "desktop")]
 const DEVICE_DEFAULT_POLL_SECONDS: u64 = 5;
-#[cfg(feature = "desktop")]
 const DEVICE_REQUEST_TIMEOUT_SECONDS: u64 = 25;
 
 pub fn get_callback_port() -> u16 {
@@ -288,7 +280,6 @@ fn find_available_port() -> Result<u16, String> {
     }
 }
 
-#[cfg(feature = "desktop")]
 fn parse_device_poll_interval(value: Option<&serde_json::Value>) -> u64 {
     value
         .and_then(|item| item.as_u64().or_else(|| item.as_str()?.parse().ok()))
@@ -296,7 +287,6 @@ fn parse_device_poll_interval(value: Option<&serde_json::Value>) -> u64 {
         .unwrap_or(DEVICE_DEFAULT_POLL_SECONDS)
 }
 
-#[cfg(feature = "desktop")]
 async fn request_device_user_code() -> Result<(String, String, u64), String> {
     let client = reqwest::Client::builder()
         .connect_timeout(Duration::from_secs(DEVICE_REQUEST_TIMEOUT_SECONDS))
@@ -342,6 +332,94 @@ async fn request_device_user_code() -> Result<(String, String, u64), String> {
         user_code,
         parse_device_poll_interval(value.get("interval")),
     ))
+}
+
+/// In-memory device login for callers without a desktop event loop.
+/// Credentials stay server-side; dropping this value cancels further polling.
+pub struct HeadlessDeviceLogin {
+    device_auth_id: String,
+    user_code: String,
+    deadline: tokio::time::Instant,
+    next_poll: tokio::time::Instant,
+    interval: Duration,
+}
+
+impl HeadlessDeviceLogin {
+    pub async fn start() -> Result<(Self, CodexDeviceAuthStartResponse), String> {
+        let (device_auth_id, user_code, interval) = request_device_user_code().await?;
+        let interval = interval.clamp(1, DEVICE_TIMEOUT_SECONDS);
+        let now = tokio::time::Instant::now();
+        Ok((
+            Self {
+                device_auth_id,
+                user_code: user_code.clone(),
+                deadline: now + Duration::from_secs(DEVICE_TIMEOUT_SECONDS),
+                next_poll: now + Duration::from_secs(interval),
+                interval: Duration::from_secs(interval),
+            },
+            CodexDeviceAuthStartResponse {
+                login_id: uuid::Uuid::new_v4().to_string(),
+                user_code,
+                verification_url: DEVICE_VERIFICATION_URL.into(),
+                poll_interval_seconds: interval,
+            },
+        ))
+    }
+
+    pub fn is_expired(&self) -> bool {
+        tokio::time::Instant::now() >= self.deadline
+    }
+
+    /// Returns None while the user has not yet authorized the device.
+    pub async fn poll(&mut self) -> Result<Option<CodexTokens>, String> {
+        if self.is_expired() {
+            return Err("Codex sign-in expired. Add the account again to get a new code.".into());
+        }
+        if tokio::time::Instant::now() < self.next_poll {
+            return Ok(None);
+        }
+        let client = reqwest::Client::builder()
+            .timeout(Duration::from_secs(DEVICE_REQUEST_TIMEOUT_SECONDS))
+            .build()
+            .map_err(|_| "Could not create Codex sign-in client")?;
+        let response = client.post(DEVICE_TOKEN_ENDPOINT)
+            .json(&serde_json::json!({ "device_auth_id": self.device_auth_id, "user_code": self.user_code }))
+            .send().await;
+        self.next_poll = tokio::time::Instant::now() + self.interval;
+        // Temporary network failures can be retried until the login expires.
+        let response = match response {
+            Ok(response) => response,
+            Err(_) => return Ok(None),
+        };
+        if matches!(response.status().as_u16(), 403 | 404) {
+            return Ok(None);
+        }
+        if !response.status().is_success() {
+            return Err(format!(
+                "Codex sign-in failed ({}). Start again for a new code.",
+                response.status()
+            ));
+        }
+        let value: serde_json::Value = response
+            .json()
+            .await
+            .map_err(|_| "Invalid Codex sign-in response")?;
+        let code = value["authorization_code"]
+            .as_str()
+            .filter(|s| !s.is_empty())
+            .ok_or("Codex sign-in response is missing its authorization code")?;
+        let verifier = value["code_verifier"]
+            .as_str()
+            .filter(|s| !s.is_empty())
+            .ok_or("Codex sign-in response is missing its verifier")?;
+        tokio::time::timeout(
+            Duration::from_secs(DEVICE_REQUEST_TIMEOUT_SECONDS),
+            exchange_code_for_token_internal(code, verifier, 0, Some(DEVICE_EXCHANGE_REDIRECT_URI)),
+        )
+        .await
+        .map_err(|_| "Codex sign-in token exchange timed out".to_string())?
+        .map(Some)
+    }
 }
 
 #[cfg(feature = "desktop")]
@@ -1290,4 +1368,35 @@ fn refreshed_tokens_from_response(
         access_token,
         refresh_token: new_refresh_token,
     })
+}
+
+#[cfg(test)]
+mod headless_device_tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn device_login_expires_and_respects_provider_poll_interval() {
+        let now = tokio::time::Instant::now();
+        let mut login = HeadlessDeviceLogin {
+            device_auth_id: "test-only-device".into(),
+            user_code: "test-only-code".into(),
+            deadline: now + Duration::from_secs(900),
+            next_poll: now + Duration::from_secs(5),
+            interval: Duration::from_secs(5),
+        };
+        // Early browser polls must not contact OpenAI.
+        assert!(!login.is_expired());
+        assert!(login.poll().await.unwrap().is_none());
+        login.deadline = now;
+        assert!(login.is_expired());
+        assert!(login.poll().await.unwrap_err().contains("expired"));
+    }
+
+    #[test]
+    fn device_poll_intervals_accept_provider_string_and_numeric_values() {
+        assert_eq!(parse_device_poll_interval(Some(&serde_json::json!("7"))), 7);
+        assert_eq!(parse_device_poll_interval(Some(&serde_json::json!(9))), 9);
+        assert_eq!(parse_device_poll_interval(Some(&serde_json::json!(0))), 5);
+        assert_eq!(parse_device_poll_interval(None), 5);
+    }
 }

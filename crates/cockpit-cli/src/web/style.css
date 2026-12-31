@@ -100,3 +100,8 @@ footer span { letter-spacing: 0; font-size: 11px; }
 button.danger { color: #ffb4b4; border-color: #75454e; }
 #bin-panel { margin-top: 24px; border-top: 1px solid #2c3240; padding-top: 16px; }
 #bin-panel summary { cursor: pointer; font-size: 14px; }
+
+#codex-add { padding-bottom: 24px; margin-bottom: 24px; border-bottom: 1px solid #2c3240; }
+#codex-add h2 { margin-top: 0; }
+#codex-add a { color: #d1ef86; }
+#codex-device-code { margin-top: 8px; font-family: ui-monospace, monospace; font-size: 20px; letter-spacing: 2px; }

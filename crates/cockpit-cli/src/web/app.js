@@ -1,6 +1,8 @@
 const $ = (selector) => document.querySelector(selector);
 const names = { codex: 'Codex', cursor: 'Cursor', copilot: 'GitHub Copilot' };
 const state = { token: '', platform: 'codex', accounts: [], activeAccountId: null, busy: false, service: null, refreshing: false, session: 0 };
+let codexLogin = null;
+let loginPolling = false;
 const maxBytes = 1024 * 1024;
 
 function status(message, isError = false) {
@@ -16,7 +18,18 @@ function showCodexCommand(command = '', account = '') {
   $('#codex-launch').hidden = !command;
 }
 
+function clearCodexLogin() {
+  codexLogin = null;
+  $('#codex-device-code').value = '';
+  $('#codex-sign-in-details').hidden = true;
+  $('#codex-sign-in').hidden = false;
+}
+
 function disconnect() {
+  if (codexLogin && state.token) {
+    void request('accounts/codex/login/cancel', JSON.stringify({ login_id: codexLogin })).catch(() => {});
+  }
+  clearCodexLogin();
   state.session += 1;
   state.token = '';
   state.service = null;
@@ -170,6 +183,7 @@ async function run(operation) {
 
 function render() {
   $('#restart-codex').hidden = state.platform !== 'codex';
+  $('#codex-add').hidden = state.platform !== 'codex';
   const query = $('#search').value.trim().toLowerCase();
   const visible = state.accounts.filter((a) => `${a.email} ${a.id} ${a.tags.join(' ')}`.toLowerCase().includes(query));
   $('#count').textContent = String(state.accounts.length);
@@ -178,7 +192,7 @@ function render() {
   if (!visible.length) {
     const empty = document.createElement('p');
     empty.className = 'empty';
-    empty.textContent = query ? 'No accounts match your search.' : `No ${names[state.platform]} accounts yet. Import an account to get started.`;
+    empty.textContent = query ? 'No accounts match your search.' : `No ${names[state.platform]} accounts yet. ${state.platform === 'codex' ? 'Add or import' : 'Import'} an account to get started.`;
     list.append(empty);
   }
   for (const account of visible) {
@@ -298,6 +312,50 @@ async function load() {
   render();
   await loadBin();
 }
+
+$('#codex-sign-in').addEventListener('click', () => void run(async () => {
+  const session = state.session;
+  const result = await request('accounts/codex/login/start', '{}');
+  if (!state.token || session !== state.session) return;
+  codexLogin = result.loginId;
+  $('#codex-device-code').value = result.userCode;
+  $('#codex-sign-in').hidden = true;
+  $('#codex-sign-in-details').hidden = false;
+  $('#codex-sign-in-status').textContent = 'Waiting for authorization… Codes expire after 15 minutes.';
+  status('Open Codex device sign-in and enter the one-time code.');
+}));
+$('#codex-sign-in-cancel').addEventListener('click', () => void run(async () => {
+  await request('accounts/codex/login/cancel', JSON.stringify({ login_id: codexLogin }));
+  clearCodexLogin();
+  status('Codex sign-in cancelled.');
+}));
+
+async function pollCodexLogin() {
+  if (!codexLogin || loginPolling || state.busy || !state.token) return;
+  const login = codexLogin;
+  const session = state.session;
+  loginPolling = true;
+  try {
+    const result = await request('accounts/codex/login/poll', JSON.stringify({ login_id: login }));
+    if (session !== state.session || login !== codexLogin) return;
+    if (result.status === 'completed') {
+      clearCodexLogin();
+      if (state.platform === 'codex') await load();
+      await loadService();
+      status('Codex account added.');
+    }
+  } catch (error) {
+    if (session !== state.session || login !== codexLogin) return;
+    // Keep the code available after transport failures so polling can resume.
+    if (error instanceof TypeError || error instanceof SyntaxError || error.name === 'TimeoutError') {
+      $('#codex-sign-in-status').textContent = 'Connection interrupted. Retrying…';
+    } else {
+      clearCodexLogin();
+      status(error.message, true);
+    }
+  } finally { loginPolling = false; }
+}
+setInterval(() => void pollCodexLogin(), 3000);
 
 $('#connect-form').addEventListener('submit', (event) => {
   event.preventDefault();

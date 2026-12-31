@@ -152,6 +152,41 @@ printf '%s\\n' '{"status":"restarted","pid":42}'
   assert.equal(await evaluate('document.querySelector("#workspace").hidden'), false);
   assert.equal(await evaluate('document.querySelector("#restart-codex").hidden'), false);
 
+  // Exercise device sign-in UI without contacting OpenAI or using real credentials.
+  await evaluate(`
+    window.originalFetch = window.fetch;
+    window.deviceLoginResult = 'pending';
+    window.deviceLoginRequests = [];
+    window.fetch = async (url, options) => {
+      if (!String(url).includes('accounts/codex/login/')) return window.originalFetch(url, options);
+      window.deviceLoginRequests.push({ url, body: options.body });
+      if (String(url).endsWith('/start')) return Response.json({ loginId: 'browser-fixture', userCode: 'ABCD-12345', verificationUrl: 'https://auth.openai.com/codex/device', pollIntervalSeconds: 5 });
+      if (String(url).endsWith('/cancel')) return Response.json({ ok: true });
+      if (window.deviceLoginResult === 'expired') return Response.json({ error: 'Codex sign-in expired.' }, { status: 400 });
+      return Response.json({ status: window.deviceLoginResult });
+    };
+  `);
+  assert.equal(await evaluate('document.querySelector("#codex-add").hidden'), false);
+  await click('#codex-sign-in');
+  await ready();
+  assert.equal(await evaluate('document.querySelector("#codex-device-code").value'), 'ABCD-12345');
+  assert.equal(await evaluate('document.querySelector("#codex-sign-in-details").hidden'), false);
+  await click('#codex-sign-in-cancel');
+  await ready();
+  assert.equal(await evaluate('document.querySelector("#codex-device-code").value'), '');
+  assert.ok(await evaluate('window.deviceLoginRequests.some(r => r.url.endsWith("/cancel") && JSON.parse(r.body).login_id === "browser-fixture")'));
+  await click('#codex-sign-in');
+  await ready();
+  await evaluate('window.deviceLoginResult = "completed"');
+  await waitFor(() => evaluate('document.querySelector("#status").textContent === "Codex account added."'), 'device sign-in completion');
+  assert.equal(await evaluate('document.querySelector("#codex-sign-in-details").hidden'), true);
+  await click('#codex-sign-in');
+  await ready();
+  await evaluate('window.deviceLoginResult = "expired"');
+  await waitFor(() => evaluate('document.querySelector("#status").textContent.includes("expired")'), 'device sign-in expiry');
+  assert.equal(await evaluate('document.querySelector("#codex-device-code").value'), '');
+  await evaluate('window.fetch = window.originalFetch');
+
   await importCodexKey('sk-browser-test-fake-key');
   assert.equal(await evaluate('document.querySelectorAll(".account").length'), 1);
   assert.equal(await evaluate('document.body.textContent.includes("sk-browser-test-fake-key")'), false);
@@ -305,7 +340,7 @@ printf '%s\\n' '{"status":"restarted","pid":42}'
     assert.ok(proxyRequests.every(request => request.url.startsWith('/proxy/1422/') || request.url === '/favicon.ico'));
     console.log('Proxy checks passed: relative assets and authenticated GET/POST requests under /proxy/1422/.');
   }
-  console.log('Browser checks passed: authentication, imports, file upload, switching, move to bin, restore, search, platform tabs, mobile layout, service pool, start/stop, all-account refresh, disconnect.');
+  console.log('Browser checks passed: authentication, Codex device sign-in (mocked), imports, file upload, switching, move to bin, restore, search, platform tabs, mobile layout, service pool, start/stop, all-account refresh, disconnect.');
 }
 
 main().catch(error => { console.error(error); process.exitCode = 1; }).finally(async () => {

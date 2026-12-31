@@ -2,8 +2,9 @@
 //! Tauri commands, arbitrary filesystem paths, or serialized credential-bearing accounts.
 use anyhow::{bail, Context};
 use cockpit_core::modules::{
-    account_recycle_bin, codex_account, codex_instance, codex_quota, cursor_account,
-    github_copilot_account,
+    account_recycle_bin, codex_account, codex_instance,
+    codex_oauth::{CodexDeviceAuthStartResponse, HeadlessDeviceLogin},
+    codex_quota, cursor_account, github_copilot_account,
     headless_api_service::ApiService,
 };
 use serde::Serialize;
@@ -263,6 +264,7 @@ struct RefreshJob {
 
 struct WebContext {
     service: ApiService,
+    codex_login: tokio::sync::Mutex<Option<(CodexDeviceAuthStartResponse, HeadlessDeviceLogin)>>,
     operations: Arc<tokio::sync::Mutex<()>>,
     refresh: Arc<tokio::sync::Mutex<RefreshJob>>,
     refresh_task: tokio::sync::Mutex<Option<tokio::task::JoinHandle<()>>>,
@@ -435,6 +437,61 @@ async fn dispatch(
             }
             _ => Err((404, "Unknown endpoint".into())),
         };
+    }
+    if path == "/api/accounts/codex/login/start" && method == &Method::Post {
+        let mut login = context.codex_login.lock().await;
+        if let Some((response, _)) = login.as_ref().filter(|(_, flow)| !flow.is_expired()) {
+            return Ok(json!(response));
+        }
+        let (flow, response) = HeadlessDeviceLogin::start().await.map_err(|_| {
+            (
+                502,
+                "Could not start Codex sign-in. Check the server connection and try again.".into(),
+            )
+        })?;
+        let result = json!(response);
+        *login = Some((response, flow));
+        return Ok(result);
+    }
+    if matches!(
+        path,
+        "/api/accounts/codex/login/poll" | "/api/accounts/codex/login/cancel"
+    ) && method == &Method::Post
+    {
+        #[derive(serde::Deserialize)]
+        struct LoginRequest {
+            login_id: String,
+        }
+        let input: LoginRequest =
+            serde_json::from_str(body).map_err(|_| (400, "Expected login_id".into()))?;
+        let mut login = context.codex_login.lock().await;
+        let (_, flow) = login
+            .as_mut()
+            .filter(|(response, _)| response.login_id == input.login_id)
+            .ok_or((
+                404,
+                "Codex sign-in was cancelled or expired. Start again for a new code.".into(),
+            ))?;
+        if path.ends_with("/cancel") {
+            *login = None;
+            return Ok(json!({ "ok": true }));
+        }
+        match flow.poll().await {
+            Ok(None) => return Ok(json!({ "status": "pending" })),
+            Ok(Some(tokens)) => {
+                *login = None;
+                let _guard = context.operations.lock().await;
+                codex_account::upsert_account(tokens).map_err(|_| (500, "Sign-in succeeded but the account could not be saved. Check server storage and sign in again.".into()))?;
+                return Ok(json!({ "status": "completed" }));
+            }
+            Err(_) => {
+                *login = None;
+                return Err((
+                    400,
+                    "Codex sign-in failed or expired. Start again for a new code.".into(),
+                ));
+            }
+        }
     }
     let _guard = context.operations.lock().await;
     dispatch_accounts(context, method, path, body).await
@@ -726,6 +783,7 @@ pub async fn serve(args: ServeArgs) -> anyhow::Result<()> {
     let stopping = Arc::new(AtomicBool::new(false));
     let context = Arc::new(WebContext {
         service,
+        codex_login: tokio::sync::Mutex::new(None),
         operations: Arc::new(tokio::sync::Mutex::new(())),
         refresh: Arc::new(tokio::sync::Mutex::new(RefreshJob::default())),
         refresh_task: tokio::sync::Mutex::new(None),
