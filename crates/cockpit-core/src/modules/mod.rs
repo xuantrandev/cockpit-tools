@@ -17,6 +17,8 @@ pub mod codebuddy_ext_session;
 pub mod codebuddy_instance;
 pub mod codebuddy_oauth;
 pub mod codex_account;
+pub mod headless_api_service;
+mod headless_chat;
 pub(crate) mod codex_client_policy;
 pub mod codex_instance;
 pub mod codex_oauth;
@@ -117,3 +119,5 @@ pub mod zed_oauth;
 
 // 重新导出常用函数
 pub use account::*;
+
+pub mod account_recycle_bin;

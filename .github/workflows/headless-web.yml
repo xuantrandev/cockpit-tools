@@ -1,0 +1,238 @@
+name: Headless browser UI
+
+on:
+  workflow_dispatch:
+  pull_request:
+    paths:
+      - 'crates/cockpit-cli/**'
+      - 'crates/cockpit-core/**'
+      - 'src-tauri/src/**'
+      - 'docs/headless-web.md'
+      - 'scripts/release/build-headless-web-deb.sh'
+      - 'scripts/test-headless-web.cjs'
+      - 'package.json'
+      - 'Cargo.toml'
+      - 'Cargo.lock'
+      - '.github/workflows/headless-web.yml'
+  push:
+    branches: [main, feature/headless-web-ui]
+    paths:
+      - 'crates/cockpit-cli/**'
+      - 'crates/cockpit-core/**'
+      - 'src-tauri/src/**'
+      - 'docs/headless-web.md'
+      - 'scripts/release/build-headless-web-deb.sh'
+      - 'scripts/test-headless-web.cjs'
+      - 'package.json'
+      - 'Cargo.toml'
+      - 'Cargo.lock'
+      - '.github/workflows/headless-web.yml'
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    name: Build and test Debian package (${{ matrix.arch }})
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - arch: amd64
+            runner: ubuntu-22.04
+            target: x86_64-unknown-linux-gnu
+          - arch: arm64
+            runner: ubuntu-24.04-arm
+            target: aarch64-unknown-linux-gnu
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: ${{ matrix.target }}
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: headless-web-${{ matrix.arch }}
+      - uses: actions/setup-node@v5
+        with:
+          node-version: 22
+      - name: Install headless build dependencies
+        run: sudo apt-get update && sudo apt-get install -y dpkg-dev pkg-config libssl-dev
+      - name: Test the standalone CLI and HTTP server without a display
+        run: env -u DISPLAY -u WAYLAND_DISPLAY cargo test --locked --package cockpit-cli
+      - name: Build the standalone release binary
+        run: cargo build --locked --release --package cockpit-cli --target ${{ matrix.target }}
+      - name: Build, install, and smoke-test the Debian package
+        env:
+          DEB_ARCH: ${{ matrix.arch }}
+          RUST_TARGET: ${{ matrix.target }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          version="$(node -p "require('./package.json').version")"
+          bash scripts/release/build-headless-web-deb.sh \
+            "$version" "$DEB_ARCH" "target/$RUST_TARGET/release/cockpit-cli" "$RUNNER_TEMP/web-deb"
+          package="$RUNNER_TEMP/web-deb/cockpit-web_${version}_${DEB_ARCH}.deb"
+          test "$(dpkg-deb -f "$package" Package)" = cockpit-web
+          test "$(dpkg-deb -f "$package" Version)" = "$version"
+          test "$(dpkg-deb -f "$package" Architecture)" = "$DEB_ARCH"
+          sudo apt-get install -y "$package"
+          test "$(env -u DISPLAY -u WAYLAND_DISPLAY /usr/bin/cockpit-cli --version)" = "cockpit-cli $version"
+
+          smoke_dir="$(mktemp -d)"
+          server_pid=""
+          trap 'if [[ -n "${server_pid}" ]]; then kill "${server_pid}" 2>/dev/null || true; wait "${server_pid}" 2>/dev/null || true; fi; rm -rf "${smoke_dir}"' EXIT
+          ldd /usr/bin/cockpit-cli > "${smoke_dir}/dependencies"
+          cat "${smoke_dir}/dependencies"
+          if grep -Ei 'not found|lib(gtk|gdk|webkit|javascriptcoregtk|ayatana|appindicator)' "${smoke_dir}/dependencies"; then
+            exit 1
+          fi
+          env -u DISPLAY -u WAYLAND_DISPLAY \
+            COCKPIT_TOOLS_DATA_DIR="${smoke_dir}/accounts" \
+            CODEX_HOME="${smoke_dir}/codex" \
+            COCKPIT_WEB_TOKEN=ci-smoke-test-token-not-for-production \
+            /usr/bin/cockpit-cli serve --port 0 > "${smoke_dir}/server.log" 2>&1 &
+          server_pid=$!
+          address=""
+          for attempt in {1..50}; do
+            address="$(awk '/^Cockpit browser UI:/ { print $NF; exit }' "${smoke_dir}/server.log")"
+            if [[ -n "${address}" ]]; then break; fi
+            if ! kill -0 "${server_pid}" 2>/dev/null; then break; fi
+            sleep 0.2
+          done
+          if [[ -z "${address}" ]]; then
+            cat "${smoke_dir}/server.log" >&2
+            exit 1
+          fi
+          curl --fail --silent --show-error --max-time 10 "${address}" > "${smoke_dir}/index.html"
+          grep -Fq 'id="connect-form"' "${smoke_dir}/index.html"
+          curl --fail --silent --show-error --max-time 10 \
+            -H 'Authorization: Bearer ci-smoke-test-token-not-for-production' \
+            "${address}/api/accounts/codex" | jq -e '.accounts == []'
+      - name: Test browser interactions without a display
+        if: matrix.arch == 'amd64'
+        env:
+          COCKPIT_CLI_BINARY: /usr/bin/cockpit-cli
+        shell: bash
+        run: |
+          set -euo pipefail
+          # The browser smoke test loads the local fixture on an isolated runner.
+          browser="$RUNNER_TEMP/headless-web-chrome"
+          cat > "$browser" <<'EOF'
+          #!/usr/bin/env bash
+          exec google-chrome --no-sandbox "$@"
+          EOF
+          chmod +x "$browser"
+          env -u DISPLAY -u WAYLAND_DISPLAY HEADLESS_WEB_BROWSER="$browser" node scripts/test-headless-web.cjs
+      - name: Stage Debian package (${{ matrix.arch }})
+        if: github.event_name == 'push' || github.event_name == 'workflow_dispatch'
+        uses: actions/upload-artifact@v6
+        with:
+          name: cockpit-web-ci-staging-${{ matrix.arch }}
+          path: ${{ runner.temp }}/web-deb/*.deb
+          retention-days: 1
+          if-no-files-found: error
+          overwrite: true
+      - name: Show where to find Debian downloads
+        if: github.event_name == 'pull_request' && matrix.arch == 'amd64'
+        shell: bash
+        run: |
+          builds_url="$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/workflows/headless-web.yml?query=event%3Apush"
+          printf '### Debian packages\n\nOpen a successful push build to download the amd64 and arm64 packages. [Browse push builds](%s).\n' \
+            "$builds_url" >> "$GITHUB_STEP_SUMMARY"
+
+  publish:
+    name: Publish CI Debian packages
+    needs: test
+    if: github.event_name == 'push' || github.event_name == 'workflow_dispatch'
+    runs-on: ubuntu-24.04
+    permissions:
+      actions: write
+    concurrency:
+      group: headless-web-ci-deb
+      queue: max
+    steps:
+      - uses: actions/download-artifact@v5
+        with:
+          pattern: cockpit-web-ci-staging-*
+          path: web-deb
+          merge-multiple: true
+      - name: Check package pair and generate checksums
+        working-directory: web-deb
+        shell: bash
+        run: |
+          set -euo pipefail
+          shopt -s nullglob
+          amd64=(cockpit-web_*_amd64.deb)
+          arm64=(cockpit-web_*_arm64.deb)
+          test "${#amd64[@]}" -eq 1
+          test "${#arm64[@]}" -eq 1
+          test "${amd64[0]%_amd64.deb}" = "${arm64[0]%_arm64.deb}"
+          sha256sum "${amd64[0]}" "${arm64[0]}" > SHA256SUMS.txt
+      - name: Upload Debian packages and checksums
+        id: upload
+        uses: actions/upload-artifact@v6
+        with:
+          name: cockpit-web-ci-deb
+          path: |
+            web-deb/cockpit-web_*.deb
+            web-deb/SHA256SUMS.txt
+          retention-days: 14
+          if-no-files-found: error
+          overwrite: true
+      - name: Keep the latest 10 CI package builds and summarize the download
+        env:
+          GH_TOKEN: ${{ github.token }}
+          ARTIFACT_ID: ${{ steps.upload.outputs.artifact-id }}
+          ARTIFACT_URL: ${{ steps.upload.outputs.artifact-url }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          actions_api="repos/$GITHUB_REPOSITORY/actions"
+          candidates="$(gh api --paginate "$actions_api/artifacts?name=cockpit-web-ci-deb&per_page=100" | jq -r '
+            .artifacts[]
+            | select(.name == "cockpit-web-ci-deb" and .expired == false and .workflow_run.id != null)
+            | [.id, .workflow_run.id] | @tsv
+          ')"
+
+          builds="$(
+            while IFS=$'\t' read -r artifact_id run_id; do
+              run="$(gh api "$actions_api/runs/$run_id")" || exit 1
+              jq -r --arg id "$artifact_id" '
+                select((.path | split("@")[0]) == ".github/workflows/headless-web.yml")
+                | select(.event == "push" or .event == "workflow_dispatch")
+                | [.run_number, $id] | @tsv
+              ' <<< "$run" || exit 1
+            done <<< "$candidates"
+          )"
+          if ! awk -v id="$ARTIFACT_ID" '$2 == id { found = 1 } END { exit !found }' <<< "$builds"; then
+            echo "The new CI package artifact is missing from the retention list." >&2
+            exit 1
+          fi
+
+          # Keep the newest artifact per run number, including when a run is retried.
+          stale_ids="$(sort -k1,1nr -k2,2nr <<< "$builds" | awk '
+            !seen[$1]++ { runs++ }
+            seen[$1] > 1 || runs > 10 { print $2 }
+          ')"
+          while read -r artifact_id; do
+            if [[ -z "$artifact_id" ]]; then continue; fi
+            if response="$(gh api --method DELETE "$actions_api/artifacts/$artifact_id" 2>&1)"; then
+              echo "Deleted older CI package artifact $artifact_id."
+            elif [[ "$response" != *'(HTTP 404)'* ]]; then
+              echo "$response" >&2
+              exit 1
+            fi
+          done <<< "$stale_ids"
+
+          {
+            printf '### Debian packages\n\n'
+            if grep -Fxq "$ARTIFACT_ID" <<< "$stale_ids"; then
+              printf 'This build is outside the latest 10 retained downloads.\n'
+            else
+              printf '[Download Debian packages](%s) (ZIP with amd64, arm64, and SHA-256 checksums).\n' "$ARTIFACT_URL"
+            fi
+          } >> "$GITHUB_STEP_SUMMARY"

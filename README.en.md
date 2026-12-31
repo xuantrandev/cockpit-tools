@@ -121,6 +121,14 @@ Choose a platform for instructions. Sign-in, quotas and multi-instance support v
 | Desktop apps | [Gemini Desktop](docs/guide.en.md#gemini) (macOS only) · [WorkBuddy](docs/guide.en.md#workbuddy) · [WorkBuddy AI](docs/guide.en.md#workbuddy-ai) (macOS and Windows) · [MiniMax Code](docs/guide.en.md#minimax) |
 | Linked accounts | [T3 Code](docs/guide.en.md#t3code) · [Orca](docs/guide.en.md#orca) · [Codex API Service](docs/guide.en.md#api) |
 
+## Headless browser UI
+
+For a browser interface on a headless Linux server, build this branch's CLI and run
+`cockpit-cli serve`. It includes account listing, JSON import, quota refresh, and
+supported default-profile switching for Codex and Cursor, plus GitHub Copilot
+account management. See [the headless browser UI guide](docs/headless-web.md) for
+setup, SSH access, and the feature limits of this initial interface.
+
 ## Documentation
 
 [Settings](docs/guide.en.md#settings) · [Codex API Service](docs/guide.en.md#api) · [CLI, MCP and skills](docs/guide.en.md#cli) · [Development and build](docs/guide.en.md#development) · [Data and privacy](docs/guide.en.md#privacy)

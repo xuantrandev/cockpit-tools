@@ -415,7 +415,7 @@ pub fn load_account_index() -> CodexAccountIndex {
     }
 }
 
-fn load_account_index_checked() -> Result<CodexAccountIndex, String> {
+pub(crate) fn load_account_index_checked() -> Result<CodexAccountIndex, String> {
     let store = codex_index_store()?;
     match store.load()? {
         CodexIndexRead::Active(index) => Ok(index),
