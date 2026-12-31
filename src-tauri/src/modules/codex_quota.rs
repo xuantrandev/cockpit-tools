@@ -957,12 +957,41 @@ async fn refresh_subscription_state(account: &mut CodexAccount) -> Result<(), St
     Ok(())
 }
 
+// Subscription and token metadata can describe a Team workspace without
+// distinguishing its Business billing mode. Only retain a matching usage
+// reading for this identity. A new usage response can always replace it.
+pub(super) fn keep_business_usage_plan(
+    account: &CodexAccount,
+    workspace: Option<&str>,
+    incoming: Option<&str>,
+) -> bool {
+    let Some(plan @ ("business" | "self_serve_business_usage_based")) = account.plan_type.as_deref()
+    else {
+        return false;
+    };
+    let Some(usage) = account.quota.as_ref().and_then(|q| q.raw_data.as_ref()) else {
+        return false;
+    };
+    incoming.is_some_and(|p| p.eq_ignore_ascii_case("team"))
+        && account.quota_error.is_none()
+        && workspace.is_some_and(|id| !id.trim().is_empty())
+        && workspace == account.account_id.as_deref()
+        && usage["plan_type"] == plan
+        && usage.get("account_id").is_none_or(|id| id.as_str() == workspace)
+        && usage.get("user_id").is_none_or(|id| id.as_str().is_some() && id.as_str() == account.user_id.as_deref())
+}
+
 fn apply_subscription_snapshot(account: &mut CodexAccount, snapshot: SubscriptionStatusSnapshot) {
     let is_free = snapshot.is_free_without_active_subscription();
+    let keep_business = keep_business_usage_plan(
+        account,
+        snapshot.account_id.as_deref(),
+        snapshot.plan_type.as_deref(),
+    );
     if snapshot.account_id.is_some() {
         account.account_id = snapshot.account_id;
     }
-    if snapshot.plan_type.is_some() {
+    if snapshot.plan_type.is_some() && !keep_business {
         account.plan_type = snapshot.plan_type;
     }
     if is_free || snapshot
@@ -1379,6 +1408,7 @@ fn parse_quota_from_usage(usage: &UsageResponse, raw_body: &str) -> Result<Codex
     Ok(CodexQuota {
         hourly_percentage,
         hourly_reset_time,
+        early_primary_reset: None,
         hourly_window_minutes,
         hourly_window_present: Some(primary_window.is_some()),
         weekly_percentage,
@@ -1478,7 +1508,8 @@ pub(crate) fn account_relay_balance_disabled(account: &CodexAccount) -> bool {
 }
 
 pub fn supports_quota_refresh(account: &CodexAccount) -> bool {
-    !account.is_api_key_auth() || (is_new_api_account(account) && !relay_balance_disabled())
+    !codex_account::is_pending_oauth_account(account)
+        && (!account.is_api_key_auth() || (is_new_api_account(account) && !relay_balance_disabled()))
 }
 
 fn supports_quota_refresh_for_priority(
@@ -1524,6 +1555,7 @@ fn workbuddy_quota_unavailable() -> CodexQuota {
     CodexQuota {
         hourly_percentage: 0,
         hourly_reset_time: None,
+        early_primary_reset: None,
         hourly_window_minutes: None,
         hourly_window_present: Some(false),
         weekly_percentage: 0,
@@ -1662,6 +1694,7 @@ async fn fetch_new_api_quota(account: &CodexAccount) -> Result<FetchQuotaResult,
         quota: CodexQuota {
             hourly_percentage: percentage,
             hourly_reset_time: reset_time,
+            early_primary_reset: None,
             hourly_window_minutes: None,
             hourly_window_present: Some(true),
             weekly_percentage: 0,
@@ -2313,6 +2346,7 @@ async fn refresh_account_quota_once(
     .await
     {
         Ok(account) => account,
+        Err(error) if error == codex_account::PENDING_OAUTH_QUOTA_ERROR => return Err(error),
         Err(error) => {
             if codex_account::is_refresh_ownership_deferred_error(&error) {
                 logger::log_warn(&format!(
@@ -2473,6 +2507,9 @@ async fn refresh_account_quota_once(
     // Commit only quota fields against the current credential/workspace identity.
     let fresh_quota = result.quota.clone();
     let fresh_plan = result.plan_type.clone();
+    let routing_oauth = !account.is_api_key_auth()
+        && !account.is_agent_identity_auth()
+        && !account.is_web_session_auth();
     tokio::task::spawn_blocking(move || {
         codex_account::save_refreshed_quota(&account, fresh_quota, fresh_plan, quota_query_started)
     })
@@ -2481,6 +2518,11 @@ async fn refresh_account_quota_once(
     crate::modules::codex_local_access::confirm_gateway_quota_refresh(
         account_id, &result.quota, quota_query_started,
     );
+    if routing_oauth {
+        crate::modules::codex_local_access::confirm_routing_quota_refresh(
+            account_id, &result.quota, quota_query_started,
+        );
+    }
     crate::modules::codex_local_access::clear_native_quota_cooldown_after_refresh(
         account_id, &result.quota, quota_query_started,
     ).await;
@@ -2612,6 +2654,14 @@ pub async fn refresh_freshly_authorized_account_quota(
     codex_account::save_refreshed_quota(
         &account, result.quota.clone(), result.plan_type.clone(), query_started,
     )?;
+    if !account.is_api_key_auth()
+        && !account.is_agent_identity_auth()
+        && !account.is_web_session_auth()
+    {
+        crate::modules::codex_local_access::confirm_routing_quota_refresh(
+            account_id, &result.quota, query_started,
+        );
+    }
 
     crate::modules::codex_local_access::reevaluate_bound_oauth_quota_reserve_after_refresh(
         account_id, true,
@@ -2945,6 +2995,7 @@ mod quota_unauthorized_retry_tests {
             quota: CodexQuota {
                 hourly_percentage: 100,
                 hourly_reset_time: None,
+                early_primary_reset: None,
                 hourly_window_minutes: Some(300),
                 hourly_window_present: Some(true),
                 weekly_percentage,
@@ -2957,6 +3008,49 @@ mod quota_unauthorized_retry_tests {
                 raw_data: None,
             },
             plan_type: Some("pro".to_string()),
+        }
+    }
+
+    #[test]
+    fn business_usage_survives_team_subscription_only_for_the_same_workspace() {
+        let expiry = "2099-01-01T00:00:00Z";
+        let refresh = |account: &mut CodexAccount, workspace: &str, plan: &str| {
+            apply_subscription_snapshot(account, SubscriptionStatusSnapshot {
+                account_id: Some(workspace.into()),
+                plan_type: Some(plan.into()),
+                subscription_active_until: Some(expiry.into()),
+            });
+        };
+        for plan in ["business", "self_serve_business_usage_based"] {
+            let mut account = oauth_account(None);
+            account.account_id = Some("workspace".into());
+            account.user_id = Some("user".into());
+            account.plan_type = Some(plan.into());
+            let mut quota = sample_fetch_result(70).quota;
+            quota.raw_data = Some(json!({"plan_type": plan}));
+            account.quota = Some(quota);
+            assert!(!keep_business_usage_plan(&account, None, Some("team")));
+            assert!(!keep_business_usage_plan(&account, Some("workspace"), Some("free")));
+            refresh(&mut account, "workspace", "team");
+            assert_eq!(account.plan_type.as_deref(), Some(plan));
+            assert_eq!(account.subscription_active_until.as_deref(), Some(expiry));
+
+            for raw in [
+                None,
+                Some(json!({"plan_type":"team"})),
+                Some(json!({"plan_type":plan,"account_id":"other"})),
+                Some(json!({"plan_type":plan,"user_id":"other"})),
+            ] {
+                let mut changed = account.clone();
+                changed.quota.as_mut().unwrap().raw_data = raw;
+                refresh(&mut changed, "workspace", "team");
+                assert_eq!(changed.plan_type.as_deref(), Some("team"));
+            }
+            let mut other = account.clone();
+            refresh(&mut other, "other", "team");
+            assert_eq!(other.plan_type.as_deref(), Some("team"));
+            refresh(&mut account, "workspace", "enterprise");
+            assert_eq!(account.plan_type.as_deref(), Some("enterprise"));
         }
     }
 

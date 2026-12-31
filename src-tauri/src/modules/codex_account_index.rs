@@ -996,6 +996,8 @@ pub(crate) fn save_account_preserving_egress_proxy(
         merged.api_model_mappings = current.api_model_mappings;
         merged.api_model_context_windows = current.api_model_context_windows;
     }
+    // A background refresh may have started before the user pinned or unpinned this account.
+    merged.pinned = current.pinned;
     merged.egress_proxy_url = current.egress_proxy_url;
     merged.egress_proxy_disabled = current.egress_proxy_disabled;
     merged.egress_proxy_client_defaults = current.egress_proxy_client_defaults;
@@ -1061,6 +1063,8 @@ fn save_account_from_user_action_unlocked(account: &mut CodexAccount) -> Result<
             .max(tombstone.generation.saturating_add(1));
     }
     save_account_unchecked(account)?;
+    // Single import, reauthorization and batch import share this write path.
+    crate::modules::codex_local_access::invalidate_routing_quota_observation(&account.id);
     if tombstone.is_some() {
         write_account_tombstone(
             &account.id,
@@ -1088,6 +1092,7 @@ fn delete_account_file_unlocked(account_id: &str) -> Result<(), String> {
             .map_err(|e| format!("删除文件失败: {}", e))?;
     }
     routing_cache::invalidate(&path);
+    crate::modules::codex_local_access::invalidate_routing_quota_observation(account_id);
     crate::modules::codex_proxy_runtime::release_deleted_account(account_id);
     crate::modules::codex_proxy_runtime::release_deleted_account(&crate::modules::codex_client_proxy::route_id(account_id));
     Ok(())

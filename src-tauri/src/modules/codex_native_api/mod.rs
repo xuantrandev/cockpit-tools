@@ -16,6 +16,7 @@ mod anthropic_models;
 mod blocking;
 mod capabilities;
 mod bootstrap;
+mod compaction_tools_cache;
 mod chat;
 mod chat_upstream;
 mod chatgpt_plan_request;
@@ -79,6 +80,7 @@ mod output_error;
 mod output_items;
 mod output_usage;
 pub(crate) mod overload;
+mod protocol_thinking;
 pub mod recovery;
 mod quota_exhaustion;
 pub mod rate_limits;
@@ -109,6 +111,7 @@ mod websocket;
 mod websocket_io;
 
 pub use server::{start, Handle, Options};
+pub(crate) use server::start_with_acp;
 pub(crate) use agent_communication::ProtectedCalls;
 pub(crate) use workbuddy_delegate::{
     antigravity_delegate_catalog,

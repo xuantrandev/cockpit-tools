@@ -538,13 +538,14 @@ fn adopt_newer_login(account: &mut CodebuddyAccount, local: CodebuddyOAuthComple
     true
 }
 
-async fn refresh_source(account: &CodebuddyAccount) -> (CodebuddyAccount, bool) {
+fn refresh_source(
+    account: &CodebuddyAccount,
+    desktop: Option<(CodebuddyOAuthCompletePayload, bool)>,
+) -> (CodebuddyAccount, bool) {
     let mut source = account.clone();
-    let due = super::provider_token_keeper::codebuddy_cn_due(account.expires_at);
-    if !due && account.status.as_deref() != Some("expired") {
-        return (source, false);
-    }
-    if let Some((local, running)) = current_desktop_login(account).await {
+    // The IDE may rotate a grant before the saved access token expires.
+    // Check the current account's complete login before the first quota request.
+    if let Some((local, running)) = desktop {
         let owned = running && source.uid.is_some() && local.uid.is_some()
             && super::provider_token_keeper::same_buddy_owner(
                 source.uid.as_deref(), source.enterprise_id.as_deref(),
@@ -557,13 +558,17 @@ async fn refresh_source(account: &CodebuddyAccount) -> (CodebuddyAccount, bool) 
             return (source, false);
         }
     }
-    (source, true)
+    let renew = super::provider_token_keeper::codebuddy_cn_due(account.expires_at)
+        || account.status.as_deref() == Some("expired");
+    (source, renew)
 }
 
 async fn current_desktop_login(
     account: &CodebuddyAccount,
 ) -> Option<(CodebuddyOAuthCompletePayload, bool)> {
     let id = account.id.clone();
+    let need_process_check = super::provider_token_keeper::codebuddy_cn_due(account.expires_at)
+        || account.status.as_deref() == Some("expired");
     let read = tokio::task::spawn_blocking(move || {
         if super::provider_current_state::get_current_account_id("codebuddy_cn")?.as_deref()
             != Some(&id)
@@ -571,7 +576,7 @@ async fn current_desktop_login(
             return Ok(None);
         }
         let local = import_payload_from_local()?;
-        let running = local.is_some() && super::process::resolve_codebuddy_cn_pid(None, None).is_some();
+        let running = need_process_check && local.is_some() && super::process::resolve_codebuddy_cn_pid(None, None).is_some();
         Ok::<_, String>(local.map(|local| (local, running)))
     });
     match tokio::time::timeout(std::time::Duration::from_secs(10), read).await {
@@ -600,7 +605,7 @@ async fn refresh_account_token_once(account_id: &str) -> Result<CodebuddyAccount
             original.id, original.email
         ));
 
-        let (mut source, renew) = refresh_source(&original).await;
+        let (mut source, renew) = refresh_source(&original, current_desktop_login(&original).await);
         let (mut payload, mut quota_refresh_error) =
             codebuddy_cn_oauth::refresh_payload_for_account(&source, renew).await?;
         // An unexpired access token can already be obsolete when the running
@@ -901,20 +906,6 @@ pub fn get_default_codebuddy_cn_state_db_path() -> Option<PathBuf> {
 
 use super::buddy_desktop_session::{parse_local_access_token, DesktopFields};
 
-fn normalize_local_codebuddy_cn_token(token: &str) -> Option<String> {
-    let trimmed = token.trim();
-    if trimmed.is_empty() {
-        return None;
-    }
-    if let Some((_, suffix)) = trimmed.split_once('+') {
-        let suffix = suffix.trim();
-        if !suffix.is_empty() {
-            return Some(suffix.to_string());
-        }
-    }
-    Some(trimmed.to_string())
-}
-
 fn extract_local_codebuddy_cn_token_parts(token: &str) -> Option<(Option<String>, String)> {
     let trimmed = token.trim();
     if trimmed.is_empty() {
@@ -1041,13 +1032,17 @@ fn parse_client_session(secret: &str) -> Result<CodebuddyOAuthCompletePayload, S
         return Err("本地 CodeBuddy 登录信息解析失败: 未找到 access token".to_string());
     };
 
-    let Some((uid_from_token, normalized_token)) =
+    // The nested grant is opaque. Only legacy sessions encode a UID in
+    // front of the token, and the token itself can contain more '+' signs.
+    let (uid_from_token, access_token) = if parsed_json
+        .as_ref()
+        .and_then(super::buddy_desktop_session::nested_access)
+        .is_some()
+    {
+        (None, raw_token)
+    } else {
         extract_local_codebuddy_cn_token_parts(&raw_token)
-    else {
-        return Err("本地 CodeBuddy 登录信息解析失败：access token 无效".to_string());
-    };
-    let Some(access_token) = normalize_local_codebuddy_cn_token(&normalized_token) else {
-        return Err("本地 CodeBuddy 登录信息解析失败: access token 为空".to_string());
+            .ok_or_else(|| "本地 CodeBuddy 登录信息解析失败：access token 无效".to_string())?
     };
 
     let payload = build_local_import_payload(access_token, parsed_json, uid_from_token);
@@ -1373,6 +1368,36 @@ mod cn_session_tests {
     }
 
     #[test]
+    fn cn_round_trip_preserves_plus_signs_in_native_and_converted_grants() {
+        for raw in [
+            None,
+            Some(serde_json::json!({
+                "account":{"uid":"user","enterpriseId":"team"},
+                "auth":{"accessToken":"old","refreshToken":"old-refresh"}
+            })),
+        ] {
+            let mut account = fixture();
+            account.auth_raw = raw;
+            account.access_token = "part+middle+end".into();
+            let session = parse_client_session(&build_default_client_session_json(&account)).unwrap();
+            assert_eq!(session.uid, account.uid);
+            assert_eq!(session.enterprise_id, account.enterprise_id);
+            assert_eq!(session.access_token, account.access_token);
+            assert_eq!(session.refresh_token, account.refresh_token);
+        }
+    }
+
+    #[test]
+    fn cn_legacy_uid_prefix_is_removed_only_once() {
+        for secret in ["user+part+middle+end", r#"{"accessToken":"user+part+middle+end"}"#] {
+            let session = parse_client_session(secret).unwrap();
+            assert_eq!(session.uid.as_deref(), Some("user"));
+            assert_eq!(session.access_token, "part+middle+end");
+        }
+        assert!(parse_client_session("user+").is_err());
+    }
+
+    #[test]
     fn cn_native_login_preserves_the_selected_profile_and_only_current_credentials() {
         let mut account = fixture();
         let now = chrono::Utc::now().timestamp_millis();
@@ -1532,10 +1557,10 @@ mod cn_session_tests {
         assert!(parse_client_session(r#"{"account":{"uid":"user"}}"#).is_err());
     }
 
-    #[tokio::test]
-    async fn cn_quota_check_does_not_rotate_a_healthy_session() {
+    #[test]
+    fn cn_quota_check_does_not_rotate_a_healthy_session() {
         let account = fixture();
-        let (source, renew) = refresh_source(&account).await;
+        let (source, renew) = refresh_source(&account, None);
         assert!(!renew);
         assert_eq!(source.access_token, account.access_token);
         let mut legacy = account;
@@ -1568,9 +1593,16 @@ mod cn_session_tests {
                 2 => other.expires_at = account.expires_at,
                 _ => other.refresh_token = None,
             }
+            let (source, renew) = refresh_source(&account, Some((read(&other), true)));
+            assert_eq!(source.access_token, "saved");
+            assert!(!renew);
             assert!(!adopt_newer_login(&mut account, read(&other)));
             assert_eq!(account.access_token, "saved");
         }
+        let (source, renew) = refresh_source(&account, Some((read(&newer), true)));
+        assert_eq!(source.access_token, "new");
+        assert_eq!(source.refresh_token, newer.refresh_token);
+        assert!(!renew);
         assert!(adopt_newer_login(&mut account, read(&newer)));
         assert_eq!(account.access_token, "new");
         assert_eq!(account.refresh_token, newer.refresh_token);

@@ -453,6 +453,13 @@ pub struct WorkbuddyDelegateSelection {
 pub type RouteCommit<'a> = BoxFuture<'a, Option<crate::models::codex_local_access::CodexSessionAffinity>>;
 
 pub trait Host: Send + Sync + 'static {
+    /// The pool may suppress a composer sample without rerouting the user's turn.
+    fn composer_prediction_allowed<'a>(
+        &'a self, _source: Option<&'a str>, _target: &'a Route,
+    ) -> BoxFuture<'a, Result<bool, ServiceError>> {
+        Box::pin(async { Ok(true) })
+    }
+
     /// Only a confirmed pool removal retires a manual choice. A paused,
     /// temporarily unavailable or incompatible member is still in the pool.
     fn thread_choice_removed<'a>(
@@ -513,11 +520,12 @@ pub trait Host: Send + Sync + 'static {
         &self,
         _account_id: &str,
         _snapshot: super::rate_limits::QuotaSnapshot,
+        _model: &str,
         _request_started: std::time::Instant,
     ) {
     }
     fn quota_request_started(&self, _account_id: &str) {}
-    fn check_quota_before_send(&self, _account_id: &str) -> Result<(), ServiceError> { Ok(()) }
+    fn check_quota_before_send(&self, _account_id: &str, _caller: &Caller, _model: &str) -> Result<(), ServiceError> { Ok(()) }
     /// Enqueue a bounded single-flight refresh; never perform I/O synchronously.
     fn request_quota_refresh(&self, _account_id: &str) {}
     /// A runtime policy notification; must not perform blocking I/O.

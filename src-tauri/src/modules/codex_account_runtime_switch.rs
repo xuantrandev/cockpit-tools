@@ -790,6 +790,9 @@ async fn activate_provider_gateway_after_switch_if_needed(
     account: &CodexAccount,
     prepared_oauth: Option<&CodexAccount>,
 ) -> Result<(), String> {
+    if crate::modules::codex_config_format::client_initializes_config(base_dir) {
+        return Ok(());
+    }
     if crate::modules::codex_local_access::account_requires_provider_gateway(account) {
         logger::log_info(&format!(
             "[Codex切号] 准备实例供应商网关配置: account_id={}, target_dir={}",
@@ -826,7 +829,7 @@ async fn activate_provider_gateway_after_switch_if_needed(
 
 // The account list can retain A after the default instance was switched to B
 // from the provider manager. Importing A must not undo that explicit switch.
-fn imported_account_owns_default_profile(home: &Path, account: &CodexAccount) -> Result<bool, String> {
+pub(crate) fn imported_account_owns_default_profile(home: &Path, account: &CodexAccount) -> Result<bool, String> {
     use crate::modules::{codex_instance, codex_local_access};
     let settings = codex_instance::load_default_settings()?;
     if !settings.follow_local_account {

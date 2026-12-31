@@ -34,6 +34,7 @@ fn new_local_access_collection() -> Result<CodexLocalAccessCollection, String> {
         gateway_mode: CodexLocalAccessGatewayMode::default(),
         capability_fallback: Default::default(),
         multi_agent: Default::default(),
+        acp_limits: Default::default(),
         native_gateway_default_migrated: true,
         upstream_proxy_url: None,
         routing_strategy: CodexLocalAccessRoutingStrategy::default(),
@@ -444,6 +445,9 @@ pub async fn update_local_access_account_quota_floor(
         if let Some(collection) = &mut runtime.collection {
             collection.account_quota_floors = published.account_quota_floors;
             prune_account_quota_floors(collection);
+            if let Ok(mut coordinator) = quota_reserve_coordinator().lock() {
+                coordinator.sync_pool_floors(collection);
+            }
             collection.updated_at = collection.updated_at.max(published.updated_at);
         }
         if let Some(account) = account {
@@ -467,7 +471,6 @@ pub async fn update_local_access_account_speed(
         let mut runtime = gateway_runtime().lock().await;
         if let Some(collection) = &mut runtime.collection {
             collection.account_speeds = published.account_speeds;
-            prune_account_speeds(collection);
             collection.updated_at = collection.updated_at.max(published.updated_at);
         }
     }
@@ -485,20 +488,24 @@ pub async fn update_local_access_account_concurrency_limit(
     ensure_runtime_loaded_without_start().await?;
     let _update = image_configuration_update_lock().lock().await;
     {
-        let mut runtime = gateway_runtime().lock().await;
+        let runtime = gateway_runtime().lock().await;
         let collection = runtime.collection.as_ref().ok_or("本地接入集合尚未创建")?;
         if !collection.account_ids.contains(&account_id) {
             return Err("CODEX_LOCAL_ACCESS_CONCURRENCY_LIMIT_ACCOUNT_UNAVAILABLE".into());
         }
-        let published = persist_account_concurrency_limit(
-            &local_access_file_path()?,
-            &account_id,
-            max_concurrency,
-        )?;
+    }
+    let published = tokio::task::spawn_blocking(move || {
+        persist_account_concurrency_limit(&local_access_file_path()?, &account_id, max_concurrency)
+    }).await.map_err(|error| error.to_string())??;
+    {
+        let mut runtime = gateway_runtime().lock().await;
         if let Some(collection) = &mut runtime.collection {
             collection.account_concurrency_limits = published.account_concurrency_limits;
-            prune_account_concurrency_limits(collection);
+            normalize_account_concurrency_limits(collection);
             collection.updated_at = collection.updated_at.max(published.updated_at);
+        }
+        if let (Some(handle), Some(current)) = (&runtime.native_handle, &runtime.collection) {
+            handle.set_acp_limits(current);
         }
     }
     emit_local_access_state_updated();

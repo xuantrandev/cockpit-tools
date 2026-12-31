@@ -16,14 +16,15 @@ export function CodexAcpPoolQuota({ pool, open, compact }: {
   const label = pool.platform === 'workbuddy' ? t('workbuddy.credits.total') : t('common.shared.credits.availableAiCredits');
   const windows = pool.windows.map(win => ({
     ...win, label: win.label.replace('(Weekly)', '(' + t('codex.localAccess.quotaPool.weeklyShort') + ')'),
-    value: (win.count > 1 ? t('codex.localAccess.quotaPool.average', { value: win.average }) : win.average + '%') + coverage(win.count),
+    value: (win.count === 1 ? win.percentage + '%'
+      : win.aggregate === 'total' ? t('codex.sessionUsage.summary.total') + ' ' + win.percentage + '%'
+      : t('codex.localAccess.quotaPool.average', { value: win.percentage })) + coverage(win.count),
   }));
   const icon = renderPlatformIcon(pool.platform, 15);
   if (open || compact) {
-    const first = windows[0];
-    // Zero AI credits can coexist with a usable Antigravity model allowance.
-    const preview = first && (pool.credits == null || pool.credits === 0)
-      ? first.label + ' ' + first.value
+    const fiveHour = windows.find(win => win.aggregate === 'total');
+    const first = fiveHour ?? (pool.credits ? undefined : windows[0]);
+    const preview = first ? first.label + ' ' + first.value
       : t('codex.localAccess.quotaPool.credits', { value: amount });
     const title = [name, label + ' ' + amount, ...windows.map(win => win.label + ' ' + win.value)].join(' · ');
     if (compact) {
@@ -34,9 +35,12 @@ export function CodexAcpPoolQuota({ pool, open, compact }: {
       );
     }
     return (
-      <button type="button" className="btn codex-local-access-pool-pill codex-acp-quota-pill"
+      <button type="button" className="btn codex-acp-quota-pill"
         onClick={open} title={title} aria-label={title + ' · ' + t('codex.localAccess.quotaPool.viewFull')}>
-        {icon}<strong>{name}</strong><span>{preview}</span><ChevronRight size={13} aria-hidden />
+        {icon}<strong>{name}</strong><ChevronRight size={13} aria-hidden />
+        <span className="codex-acp-quota-reading">
+          {first ? <><span>{first.label}</span><bdi>{first.value}</bdi></> : <span>{preview}</span>}
+        </span>
       </button>
     );
   }

@@ -246,7 +246,7 @@ async fn wake_once(
     )
     .await?
     .map_err(|_| TIMEOUT.to_string())??;
-    let (temp, email) = await_with_cancel(
+    let (temp, email, mode) = await_with_cancel(
         cancel,
         tokio::task::spawn_blocking(move || {
             let account = account::load_account(&account_id)?;
@@ -269,7 +269,7 @@ async fn wake_once(
                 r#"{"auth":{"type":"oauth-personal"}}"#,
             )
             .map_err(|error| error.to_string())?;
-            Ok::<_, String>((temp, account.email))
+            Ok::<_, String>((temp, account.email, crate::modules::antigravity_unified_oauth::LoginMode::for_token(&account.token)))
         }),
     )
     .await?
@@ -280,6 +280,7 @@ async fn wake_once(
     let mut command = antigravity_background::command_with_pid(binary)
         .map_err(|_| PROCESS_FAILED.to_string())?;
     configure_acp_command(&mut command);
+    mode.configure(&mut command);
     command
         .arg("--gemini-dir")
         .arg(&profile)
@@ -547,9 +548,13 @@ async fn request(
 }
 
 fn account_disabled_reply(text: &str) -> bool {
-    let lower = text.trim_start().to_ascii_lowercase();
-    lower.starts_with("this service has been disabled in this account for violation of terms of service")
-        || lower.starts_with("your account is blocked due to a terms of service violation")
+    // agy can decorate a denial. Keep the match anchored to exclude quoted examples.
+    let lower = text
+        .trim_start_matches(|c: char| c.is_whitespace() || matches!(c, '⚠' | '\u{fe0f}'))
+        .to_ascii_lowercase();
+    lower.starts_with(
+        "this service has been disabled in this account for violation of terms of service",
+    ) || lower.starts_with("your account is blocked due to a terms of service violation")
 }
 
 fn acp_failure(frame: &Value, fallback: &str) -> String {
@@ -780,21 +785,54 @@ mod protocol_tests {
 
     #[tokio::test]
     async fn regression_disabled_account_reply_is_not_success() {
-        for (text, denied) in [
-            ("This service has been disabled in this account for violation of Terms of Service.", true),
-            ("Your account is blocked due to a Terms of Service violation.", true),
-            ("We discussed a Terms of Service violation.", false),
+        let disabled =
+            "This service has been disabled in this account for violation of Terms of Service.";
+        let blocked = "Your account is blocked due to a Terms of Service violation.";
+        let warning = format!(
+            "\n⚠ {disabled} Please submit an appeal to continue using this product.\n\n\
+             Submit Appeal: https://antigravity.google.com/appeal\n",
+        );
+        for (text, denied, appeal_url) in [
+            (disabled, true, None),
+            (blocked, true, None),
+            (
+                &warning,
+                true,
+                Some("https://antigravity.google.com/appeal"),
+            ),
+            (&format!("\n⚠\u{fe0f} {blocked}"), true, None),
+            (&format!("\r\n ⚠️\t{blocked}"), true, None),
+            (&format!("For example: ⚠️ {blocked}"), false, None),
+            ("We discussed a Terms of Service violation.", false, None),
+            (&format!("⚠ Example: {blocked}"), false, None),
         ] {
-            let stream = format!("{}\n{}\n",
+            let split = text.char_indices().nth(6).map_or(text.len(), |(at, _)| at);
+            let stream = format!(
+                "{}\n{}\n{}\n",
                 json!({"method":"session/update","params":{"sessionId":"s","update":{
-                    "sessionUpdate":"agent_message_chunk","content":{"text":text}}}}),
-                json!({"id":5,"result":{"stopReason":"end_turn"}}));
+                    "sessionUpdate":"agent_message_chunk","content":{"text":&text[..split]}}}}),
+                json!({"method":"session/update","params":{"sessionId":"s","update":{
+                    "sessionUpdate":"agent_message_chunk","content":{"text":&text[split..]}}}}),
+                json!({"id":5,"result":{"stopReason":"end_turn"}})
+            );
             let mut output = BufReader::new(stream.as_bytes()).lines();
             let mut reply = String::new();
-            let result = request(&mut Vec::new(), &mut output, 5, "session/prompt",
-                json!({}), Some(("s", &mut reply))).await;
+            let result = request(
+                &mut Vec::new(),
+                &mut output,
+                5,
+                "session/prompt",
+                json!({}),
+                Some(("s", &mut reply)),
+            )
+            .await;
             if denied {
-                assert!(result.unwrap_err().contains("tos_violation"));
+                let raw = result.unwrap_err();
+                let detail: Value =
+                    serde_json::from_str(raw.strip_prefix("AG_WAKEUP_ERROR_JSON:").unwrap())
+                        .unwrap();
+                assert_eq!(detail["kind"], "tos_violation");
+                assert_eq!(detail["appealUrl"], json!(appeal_url));
             } else {
                 assert!(result.is_ok());
             }

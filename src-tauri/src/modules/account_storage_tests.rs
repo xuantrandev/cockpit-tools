@@ -48,6 +48,33 @@ pub(crate) fn isolated_root(test_path: &str, default_location: bool) -> Option<P
     None
 }
 
+#[tokio::test]
+async fn provider_audio_survives_export_import_but_not_unrelated_credentials() {
+    use crate::models::codex::CodexApiProviderMode;
+    let Some(_root) = isolated_data(concat!(
+        module_path!(), "::provider_audio_survives_export_import_but_not_unrelated_credentials"
+    )) else { return };
+    let model = "gpt-6.3-astra";
+    let save = |base: &str, audio| codex_account::upsert_api_key_account(
+        "sk-fake-provider-audio".into(), Some(base.into()), Some(CodexApiProviderMode::Custom),
+        None, None, vec![model.to_string()], Some(true), Some("responses".into()), false,
+        false, [(model.to_string(), false)].into(), None, None, None, None, None, audio,
+    ).unwrap();
+    let base = "https://audio.example.invalid/v1";
+    let account = save(base, Some([(" GPT-6.3-ASTRA ".to_string(), true)].into()));
+    assert_eq!(account.api_model_audio_support.get(model), Some(&true));
+    assert_eq!(account.api_model_vision_support.get(model), Some(&false));
+    let exported = codex_account::export_accounts(std::slice::from_ref(&account.id)).unwrap();
+    assert_eq!(exported.exported, 1);
+    assert_eq!(save(base, None).api_model_audio_support.get(model), Some(&true));
+    assert!(save(base, Some(Default::default())).api_model_audio_support.is_empty());
+    let restored = codex_account::import_from_json(&exported.json).await.unwrap();
+    assert_eq!(restored.len(), 1);
+    assert_eq!(restored[0].api_model_audio_support.get(model), Some(&true));
+    assert_eq!(codex_account::load_account(&account.id).unwrap().api_model_audio_support.get(model), Some(&true));
+    assert!(save("https://different.example.invalid/v1", None).api_model_audio_support.is_empty());
+}
+
 #[test]
 fn temporary_absence_preserves_current_account_and_reappearing_details() {
     let Some(root) = isolated_data(concat!(
@@ -90,6 +117,29 @@ fn temporary_absence_preserves_current_account_and_reappearing_details() {
     assert!(codex_account::load_account_index()
         .current_account_id
         .is_none());
+}
+
+#[test]
+fn codex_pin_survives_delayed_background_saves_and_never_revives_a_deleted_account() {
+    let Some(_) = isolated_data(concat!(
+        module_path!(), "::codex_pin_survives_delayed_background_saves_and_never_revives_a_deleted_account"
+    )) else { return };
+    let id = "pin-sample";
+    let before = CodexAccount::new(
+        id.into(), "pin@example.invalid".into(),
+        CodexTokens { id_token: String::new(), access_token: "fixture".into(), refresh_token: None },
+    );
+    codex_account::save_account(&before).unwrap();
+    assert_eq!(codex_account::list_accounts_checked().unwrap().len(), 1);
+    let pinned = codex_account::update_account_pinned(id, true).unwrap();
+    assert!(pinned.pinned);
+    assert_eq!(pinned.last_used, before.last_used);
+    assert!(codex_account::save_account_preserving_egress_proxy(&before).unwrap().pinned);
+    assert!(!codex_account::update_account_pinned(id, false).unwrap().pinned);
+    assert!(!codex_account::save_account_preserving_egress_proxy(&pinned).unwrap().pinned);
+    codex_account::remove_account(id).unwrap();
+    assert!(codex_account::update_account_pinned(id, true).is_err());
+    assert!(codex_account::load_account_checked(id).unwrap().is_none());
 }
 
 #[test]
@@ -175,13 +225,17 @@ fn a_concurrent_tag_edit_reads_credentials_after_the_detail_writer_releases_its_
     value["desktop_only"] = "kept".into();
     let encrypted =
         super::secure_account_storage::serialize_account_file("github_copilot", &value).unwrap();
-    let (tx, rx) = std::sync::mpsc::channel();
+    // Flush the staged file before racing the edit. A Windows disk flush can
+    // outlast the entire foreground lock budget, unlike the final rename.
+    let staged = root.join("renewed.json");
+    super::atomic_write::write_secret_string_atomic(&staged, &encrypted).unwrap();
+    let (tx, rx) = std::sync::mpsc::sync_channel(0);
     let worker = std::thread::spawn(move || {
         tx.send(()).unwrap();
         github::update_account_tags("concurrent", vec!["later".to_owned()])
     });
     rx.recv().unwrap();
-    super::atomic_write::write_secret_string_atomic(&detail, &encrypted).unwrap();
+    std::fs::rename(staged, &detail).unwrap();
     drop(guard);
     let saved = worker.join().unwrap().unwrap();
     assert_eq!(saved.github_access_token, "renewed");

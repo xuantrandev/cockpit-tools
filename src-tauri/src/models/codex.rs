@@ -241,6 +241,9 @@ pub struct CodexAccount {
     pub api_supports_vision: bool,
     #[serde(default, skip_serializing_if = "HashMap::is_empty")]
     pub api_model_vision_support: HashMap<String, bool>,
+    /// Audio input declared per upstream model on a Responses credential.
+    #[serde(default, skip_serializing_if = "HashMap::is_empty")]
+    pub api_model_audio_support: HashMap<String, bool>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub api_vision_routing_model: Option<String>,
     /// DeepSeek Responses: `gateway` lists official shells via instance sidecar; `direct` talks to api.deepseek.com.
@@ -394,6 +397,9 @@ pub struct CodexAccount {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub subscription_query_last_error: Option<String>,
     pub tags: Option<Vec<String>>,
+    /// Pin only for display ordering; never affects routing or priority.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub pinned: bool,
     pub created_at: i64,
     pub last_used: i64,
     /// Last successful credential switch; absent for historical/imported accounts.
@@ -444,6 +450,14 @@ pub struct CodexTeamQuotaHistory {
     pub weekly_percentage: Option<i32>,
 }
 
+/// A confirmed rollover, stored with the quota that replaced the old deadline.
+/// The observation stays fixed even when subsequent polls move the next reset.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub(crate) struct CodexEarlyPrimaryReset {
+    pub observed_at: i64,
+    pub previous_reset_at: i64,
+}
+
 /// Codex 配额数据（5小时配额 + 周配额）
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct CodexQuota {
@@ -451,6 +465,8 @@ pub struct CodexQuota {
     pub hourly_percentage: i32,
     /// 5小时配额重置时间 (Unix timestamp)
     pub hourly_reset_time: Option<i64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) early_primary_reset: Option<CodexEarlyPrimaryReset>,
     /// 主窗口时长（分钟）
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub hourly_window_minutes: Option<i64>,
@@ -479,6 +495,55 @@ pub struct CodexQuota {
     /// 原始响应数据
     #[serde(skip_serializing_if = "Option::is_none")]
     pub raw_data: Option<serde_json::Value>,
+}
+
+impl CodexQuota {
+    /// A poll can echo the superseded deadline. Keep the official value for
+    /// display, but never use it to schedule a second wakeup.
+    pub(crate) fn scheduled_primary_reset(&self) -> Option<i64> {
+        self.hourly_reset_time.filter(|&at| {
+            self.early_primary_reset
+                .is_none_or(|event| event.previous_reset_at != at)
+        })
+    }
+
+    pub(crate) fn early_reset_since(
+        &self,
+        previous: &Self,
+        now: i64,
+    ) -> Option<CodexEarlyPrimaryReset> {
+        let short = |q: &Self| {
+            q.hourly_window_present != Some(false) && q.hourly_window_minutes.unwrap_or(300) == 300
+        };
+        if !short(previous) || !short(self) {
+            return None;
+        }
+        let Some(old) = previous.scheduled_primary_reset() else {
+            return previous.early_primary_reset;
+        };
+        if old <= now {
+            return None;
+        }
+        // The displayed remaining percentage is rounded up. Only an exact
+        // zero from the usage response confirms that the period is unused.
+        let used = |q: &Self| {
+            q.raw_data
+                .as_ref()?
+                .pointer("/rate_limit/primary_window/used_percent")?
+                .as_f64()
+        };
+        let was_used = used(previous).map_or(previous.hourly_percentage < 100, |v| v > 0.0);
+        if was_used
+            && used(self) == Some(0.0)
+            && self.hourly_reset_time.is_some_and(|next| next > old)
+        {
+            return Some(CodexEarlyPrimaryReset {
+                observed_at: now,
+                previous_reset_at: old,
+            });
+        }
+        previous.early_primary_reset
+    }
 }
 
 /// Codex 主动重置次数明细
@@ -732,6 +797,7 @@ impl CodexAccount {
             api_supports_websockets: false,
             api_supports_vision: false,
             api_model_vision_support: HashMap::new(),
+            api_model_audio_support: HashMap::new(),
             api_vision_routing_model: None,
             api_instance_access_mode: None,
             api_startup_model: None,
@@ -784,6 +850,7 @@ impl CodexAccount {
             subscription_query_next_retry_at: None,
             subscription_query_last_error: None,
             tags: None,
+            pinned: false,
             created_at: now,
             last_used: now,
         }
@@ -820,6 +887,7 @@ impl CodexAccount {
         account.api_supports_websockets = false;
         account.api_supports_vision = false;
         account.api_model_vision_support = HashMap::new();
+        account.api_model_audio_support = HashMap::new();
         account.api_vision_routing_model = None;
         account.plan_type = Some("API_KEY".to_string());
         account

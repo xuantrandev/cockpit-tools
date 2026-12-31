@@ -398,18 +398,6 @@ fn handle_zcode_oauth_deep_links(args: &[String]) -> bool {
     true
 }
 
-fn summarize_deep_link_args(args: &[String]) -> Vec<String> {
-    args.iter()
-        .map(|value| {
-            if value.trim().to_ascii_lowercase().starts_with("zcode://") {
-                "zcode://<oauth-callback>".to_string()
-            } else {
-                value.clone()
-            }
-        })
-        .collect()
-}
-
 fn configure_main_window_decorations(config: &mut tauri::Config, disable_decorations: bool) {
     if disable_decorations {
         if let Some(main) = config.app.windows.iter_mut().find(|window| window.label == "main") {
@@ -735,6 +723,7 @@ pub fn run() {
                     modules::wakeup_scheduler::restore_state_from_disk();
                     modules::wakeup_scheduler::ensure_started(app_handle.clone());
                     modules::codex_wakeup_scheduler::ensure_started(app_handle.clone());
+                    modules::codex_pelican::monitor::start(app_handle.clone());
                     modules::codex_wakeup_scheduler::trigger_startup_tasks_if_needed(app_handle);
                 });
             }
@@ -760,9 +749,8 @@ pub fn run() {
                     let urls = event.urls();
                     let args: Vec<String> = urls.iter().map(|url| url.to_string()).collect();
                     logger::log_info(&format!(
-                        "[DeepLink] 收到 on_open_url 事件: url_count={}, urls={:?}",
-                        args.len(),
-                        summarize_deep_link_args(&args)
+                        "[DeepLink] 收到 on_open_url 事件: url_count={}",
+                        args.len()
                     ));
                     let zcode_oauth_handled = handle_zcode_oauth_deep_links(&args);
                     let handled = zcode_oauth_handled
@@ -784,9 +772,8 @@ pub fn run() {
                     Ok(Some(urls)) => {
                         let args: Vec<String> = urls.iter().map(|url| url.to_string()).collect();
                         logger::log_info(&format!(
-                            "[DeepLink] 启动时 get_current 命中: url_count={}, urls={:?}",
-                            args.len(),
-                            summarize_deep_link_args(&args)
+                            "[DeepLink] 启动时 get_current 命中: url_count={}",
+                            args.len()
                         ));
                         let zcode_oauth_handled = handle_zcode_oauth_deep_links(&args);
                         let handled = zcode_oauth_handled
@@ -918,6 +905,9 @@ pub fn run() {
         })
         .invoke_handler(tauri::generate_handler![
             commands::codex_pelican::codex_pelican_start,
+            commands::codex_pelican::codex_pelican_monitor_list,
+            commands::codex_pelican::codex_pelican_monitor_set,
+            commands::codex_pelican::codex_pelican_monitor_history,
             commands::codex_pelican::codex_pelican_retry,
             commands::codex_pelican::codex_pelican_fingerprint_data_status,
             commands::codex_pelican::codex_pelican_fingerprint_data_refresh,
@@ -1226,8 +1216,6 @@ pub fn run() {
             commands::system::show_main_window_and_navigate,
             commands::system::external_import_take_pending,
             commands::system::external_import_fetch_import_url,
-            commands::system::open_folder,
-            commands::system::delete_corrupted_file,
             commands::system::load_user_memory,
             commands::system::mark_user_memory_dismissed,
             commands::system::save_user_memory_list,
@@ -1259,6 +1247,8 @@ pub fn run() {
             commands::wakeup::confirm_wakeup_task,
             commands::wakeup::cancel_wakeup_task,
             commands::wakeup::check_wakeup_timeouts,
+            commands::wakeup::wakeup_cancel_scope,
+            commands::wakeup::wakeup_release_scope,
             // Update Commands
             commands::update::should_check_updates,
             commands::update::update_last_check_time,
@@ -1453,6 +1443,7 @@ pub fn run() {
             commands::codex::is_codex_oauth_port_in_use,
             commands::codex::close_codex_oauth_port,
             commands::codex::update_codex_account_tags,
+            commands::codex::update_codex_account_pinned,
             commands::codex::update_codex_account_note,
             commands::codex::update_codex_account_api_model_mappings,
             commands::codex::update_codex_account_instance_access,
@@ -1465,6 +1456,7 @@ pub fn run() {
             commands::codex::codex_wakeup_get_overview,
             commands::codex::codex_wakeup_get_state,
             commands::codex::codex_wakeup_get_pool_accounts,
+            modules::codex_app_injection::wakeup::codex_wakeup_sessions,
             commands::codex::codex_wakeup_save_state,
             commands::codex::codex_wakeup_load_history,
             commands::codex::codex_wakeup_clear_history,
@@ -1493,6 +1485,7 @@ pub fn run() {
             commands::codex::codex_discover_remote_service,
             commands::codex::codex_query_remote_key_data,
             commands::codex::codex_local_access_get_overview,
+            commands::codex::codex_local_access_is_current,
             commands::codex::codex_local_access_get_state,
             commands::codex::codex_local_access_refresh_model_data,
             commands::codex::codex_local_access_preview_claude_code_settings,
@@ -1536,7 +1529,12 @@ pub fn run() {
             commands::codex::codex_local_access_update_account_model_rules,
             commands::codex::codex_local_access_update_account_quota_floor,
             commands::codex::codex_local_access_update_account_speed,
+            commands::codex::get_codex_prediction_settings,
+            commands::codex::set_codex_prediction_policy,
             commands::codex::codex_local_access_update_account_concurrency_limit,
+            commands::codex::get_codex_local_access_acp_status,
+            commands::codex::update_codex_local_access_acp_limits,
+            commands::codex::release_codex_local_access_acp_idle,
             commands::codex::codex_local_access_update_model_rules,
             commands::codex::codex_local_access_update_model_pricings,
             commands::codex::codex_local_access_reprice_request_logs,
@@ -1617,6 +1615,7 @@ pub fn run() {
             commands::kiro::export_kiro_accounts,
             commands::kiro::refresh_kiro_token,
             commands::kiro::refresh_all_kiro_tokens,
+            commands::kiro::refresh_all_kiro_quotas,
             commands::kiro::kiro_open_official_login,
             commands::kiro::kiro_oauth_login_start,
             commands::kiro::kiro_oauth_login_complete,
@@ -1753,6 +1752,7 @@ pub fn run() {
             commands::workbuddy::clear_workbuddy_auto_checkin_logs,
             commands::workbuddy::run_workbuddy_auto_checkin_now,
             commands::workbuddy::probe_workbuddy_model,
+            commands::workbuddy::fetch_buddy_model_free_quota,
             commands::workbuddy::fetch_workbuddy_cloud_models,
             modules::workbuddy_log_limits::scan_workbuddy_log_limits,
             commands::workbuddy::probe_codebuddy_cn_model,
@@ -2106,6 +2106,9 @@ pub fn run() {
             commands::codex_instance::codex_get_instance_defaults,
             commands::codex_instance::codex_list_instances,
             commands::codex_instance::maintenance::codex_config_maintenance_status,
+            commands::codex_instance::maintenance::codex_apply_config_maintenance,
+            commands::codex_instance::maintenance::codex_open_instance_config_dir,
+            commands::codex_instance::maintenance::codex_save_websocket_transport,
             commands::codex_instance::codex_get_instance_quick_config,
             commands::codex_instance::codex_save_instance_context_management,
             commands::codex_instance::codex_save_instance_quick_config,
@@ -2332,9 +2335,8 @@ pub fn run() {
                 RunEvent::Opened { urls } => {
                     let args: Vec<String> = urls.iter().map(|url| url.to_string()).collect();
                     logger::log_info(&format!(
-                        "[RunEvent] 收到 Opened 事件: url_count={}, urls={:?}",
-                        args.len(),
-                        summarize_deep_link_args(&args)
+                        "[RunEvent] 收到 Opened 事件: url_count={}",
+                        args.len()
                     ));
                     let zcode_oauth_handled = handle_zcode_oauth_deep_links(&args);
                     let handled = zcode_oauth_handled

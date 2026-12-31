@@ -24,6 +24,7 @@ pub(crate) mod provider_identity_maintenance;
 pub(crate) mod query_identity;
 pub(crate) mod provider_index_maintenance;
 pub(crate) mod provider_json_import;
+mod checkin_schedule;
 pub(crate) mod checkin_state_store;
 pub(crate) mod usage_rollup;
 pub mod announcement;
@@ -174,6 +175,9 @@ mod cursor_usage;
 #[path = "../../../crates/cockpit-core/src/modules/cursor_account_recovery.rs"]
 pub(crate) mod cursor_account_recovery;
 pub mod cursor_instance;
+#[cfg(target_os = "macos")]
+#[path = "../../../crates/cockpit-core/src/modules/cursor_macos.rs"]
+pub(crate) mod cursor_macos;
 pub mod cursor_oauth;
 #[path = "../../../crates/cockpit-core/src/modules/data_paths.rs"]
 pub mod data_paths;

@@ -19,7 +19,7 @@ const EVENT: &str = "codex:quota-updated";
 const MIN_INTERVAL: Duration = Duration::from_secs(5);
 const DISCOVERY_INTERVAL: Duration = Duration::from_secs(15);
 const ACTIVITY_INTERVAL: Duration = Duration::from_secs(2);
-const ACTIVE_WINDOW: Duration = Duration::from_secs(120);
+pub(crate) const ACTIVE_WINDOW: Duration = Duration::from_secs(120);
 const MAX_PENDING: usize = 4;
 const MAX_PROBES_PER_TICK: usize = 8;
 static STARTED: AtomicBool = AtomicBool::new(false);
@@ -200,7 +200,7 @@ fn policy_allows(id: &str, policy: &(bool, HashSet<String>, HashSet<String>)) ->
     !policy.2.contains(id) && (policy.0 || policy.1.contains(id))
 }
 
-fn eligible(
+pub(super) fn eligible(
     account: &CodexAccount,
     settings: &config::UserConfig,
     policy: &(bool, HashSet<String>, HashSet<String>),

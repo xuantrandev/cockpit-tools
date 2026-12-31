@@ -10,6 +10,7 @@ static CODEX_POST_REFRESH_STATE: AtomicU8 = AtomicU8::new(0);
 static CODEX_AUTO_SWITCH_RECHECK_SCHEDULED: AtomicBool = AtomicBool::new(false);
 const CODEX_AUTO_SWITCH_RECHECK_INTERVAL: Duration = Duration::from_secs(10);
 const CODEX_AUTO_SWITCH_WAITING_FOR_IDLE: &str = "CODEX_AUTO_SWITCH_WAITING_FOR_IDLE";
+const CODEX_AUTO_SWITCH_PROFILE_BUSY: &str = "CODEX_AUTO_SWITCH_PROFILE_BUSY";
 const CODEX_AUTO_SWITCH_SELECTION_CHANGED: &str = "CODEX_AUTO_SWITCH_SELECTION_CHANGED";
 
 struct CodexPostRefreshRun<'a> {
@@ -326,19 +327,19 @@ fn remove_codex_batch_delete_job_snapshot(job_id: &str) {
 
 fn ensure_codex_batch_delete_job_loaded(job_id: &str) -> Result<(), String> {
     {
-        let jobs = CODEX_BATCH_DELETE_JOBS.lock().unwrap();
+        let jobs = CODEX_BATCH_DELETE_JOBS.lock().unwrap_or_else(|e| e.into_inner());
         if jobs.contains_key(job_id) {
             return Ok(());
         }
     }
-    let _snapshot_lock = BATCH_DELETE_SNAPSHOT_LOCK.lock().unwrap();
-    if CODEX_BATCH_DELETE_JOBS.lock().unwrap().contains_key(job_id) {
+    let _snapshot_lock = BATCH_DELETE_SNAPSHOT_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    if CODEX_BATCH_DELETE_JOBS.lock().unwrap_or_else(|e| e.into_inner()).contains_key(job_id) {
         return Ok(());
     }
     let Some(job) = load_codex_batch_delete_job_snapshot(job_id)? else {
         return Err("批量删除任务不存在".to_string());
     };
-    let mut jobs = CODEX_BATCH_DELETE_JOBS.lock().unwrap();
+    let mut jobs = CODEX_BATCH_DELETE_JOBS.lock().unwrap_or_else(|e| e.into_inner());
     jobs.entry(job_id.to_string()).or_insert(job);
     Ok(())
 }
@@ -356,7 +357,7 @@ fn codex_batch_delete_status(job_id: &str, job: &CodexBatchDeleteJob) -> CodexBa
 
 fn get_codex_batch_delete_job_status(job_id: &str) -> Result<CodexBatchDeleteJobStatus, String> {
     ensure_codex_batch_delete_job_loaded(job_id)?;
-    let jobs = CODEX_BATCH_DELETE_JOBS.lock().unwrap();
+    let jobs = CODEX_BATCH_DELETE_JOBS.lock().unwrap_or_else(|e| e.into_inner());
     let job = jobs
         .get(job_id)
         .ok_or_else(|| "批量删除任务不存在".to_string())?;
@@ -417,7 +418,7 @@ async fn run_codex_batch_delete_job(job_id: String) {
     let antigravity = job_id.starts_with(ANTIGRAVITY_BATCH_DELETE_PREFIX);
     loop {
         let (next_account_id, cleanup_ids, notify) = {
-            let mut jobs = CODEX_BATCH_DELETE_JOBS.lock().unwrap();
+            let mut jobs = CODEX_BATCH_DELETE_JOBS.lock().unwrap_or_else(|e| e.into_inner());
             let Some(job) = jobs.get_mut(&job_id) else {
                 return;
             };
@@ -493,7 +494,7 @@ async fn run_codex_batch_delete_job(job_id: String) {
         }
 
         {
-            let mut jobs = CODEX_BATCH_DELETE_JOBS.lock().unwrap();
+            let mut jobs = CODEX_BATCH_DELETE_JOBS.lock().unwrap_or_else(|e| e.into_inner());
             let Some(job) = jobs.get_mut(&job_id) else {
                 return;
             };
@@ -516,8 +517,8 @@ async fn run_codex_batch_delete_job(job_id: String) {
 fn persist_current_batch_delete_job(job_id: &str) {
     // Serialize snapshot writes with removal and read the latest state after
     // acquiring the disk lock, so a queued writer cannot undo pause or clear.
-    let _snapshot_lock = BATCH_DELETE_SNAPSHOT_LOCK.lock().unwrap();
-    let snapshot = CODEX_BATCH_DELETE_JOBS.lock().unwrap().get(job_id).cloned();
+    let _snapshot_lock = BATCH_DELETE_SNAPSHOT_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let snapshot = CODEX_BATCH_DELETE_JOBS.lock().unwrap_or_else(|e| e.into_inner()).get(job_id).cloned();
     if let Some(snapshot) = snapshot {
         save_codex_batch_delete_job_snapshot_best_effort(job_id, &snapshot);
     }
@@ -568,7 +569,7 @@ pub(super) fn start_account_batch_delete_job(
     // 任务快照用于崩溃恢复，但不能阻断实际删除。某些 Windows 数据目录位于
     // junction/reparse point 下时，创建新目录可能返回 ERROR_UNTRUSTED_MOUNT_POINT。
     {
-        let mut jobs = CODEX_BATCH_DELETE_JOBS.lock().unwrap();
+        let mut jobs = CODEX_BATCH_DELETE_JOBS.lock().unwrap_or_else(|e| e.into_inner());
         jobs.insert(job_id.clone(), job);
     }
     persist_current_batch_delete_job(&job_id);
@@ -583,7 +584,7 @@ pub(super) fn start_account_batch_delete_job(
 fn resume_codex_batch_delete_job(job_id: &str) -> Result<CodexBatchDeleteJobStatus, String> {
     ensure_codex_batch_delete_job_loaded(job_id)?;
     let should_spawn = {
-        let mut jobs = CODEX_BATCH_DELETE_JOBS.lock().unwrap();
+        let mut jobs = CODEX_BATCH_DELETE_JOBS.lock().unwrap_or_else(|e| e.into_inner());
         let job = jobs
             .get_mut(job_id)
             .ok_or_else(|| "批量删除任务不存在".to_string())?;
@@ -609,7 +610,7 @@ fn resume_codex_batch_delete_job(job_id: &str) -> Result<CodexBatchDeleteJobStat
 fn pause_codex_batch_delete_job(job_id: &str) -> Result<CodexBatchDeleteJobStatus, String> {
     ensure_codex_batch_delete_job_loaded(job_id)?;
     let snapshot = {
-        let mut jobs = CODEX_BATCH_DELETE_JOBS.lock().unwrap();
+        let mut jobs = CODEX_BATCH_DELETE_JOBS.lock().unwrap_or_else(|e| e.into_inner());
         let job = jobs
             .get_mut(job_id)
             .ok_or_else(|| "批量删除任务不存在".to_string())?;
@@ -626,7 +627,7 @@ fn pause_codex_batch_delete_job(job_id: &str) -> Result<CodexBatchDeleteJobStatu
 fn retry_failed_codex_batch_delete_job(job_id: &str) -> Result<CodexBatchDeleteJobStatus, String> {
     ensure_codex_batch_delete_job_loaded(job_id)?;
     let should_spawn = {
-        let mut jobs = CODEX_BATCH_DELETE_JOBS.lock().unwrap();
+        let mut jobs = CODEX_BATCH_DELETE_JOBS.lock().unwrap_or_else(|e| e.into_inner());
         let job = jobs
             .get_mut(job_id)
             .ok_or_else(|| "批量删除任务不存在".to_string())?;
@@ -662,9 +663,9 @@ fn retry_failed_codex_batch_delete_job(job_id: &str) -> Result<CodexBatchDeleteJ
 }
 
 fn clear_codex_batch_delete_job(job_id: &str) {
-    let _snapshot_lock = BATCH_DELETE_SNAPSHOT_LOCK.lock().unwrap();
+    let _snapshot_lock = BATCH_DELETE_SNAPSHOT_LOCK.lock().unwrap_or_else(|e| e.into_inner());
     {
-        let mut jobs = CODEX_BATCH_DELETE_JOBS.lock().unwrap();
+        let mut jobs = CODEX_BATCH_DELETE_JOBS.lock().unwrap_or_else(|e| e.into_inner());
         jobs.remove(job_id);
     }
     remove_codex_batch_delete_job_snapshot(job_id);
@@ -1270,7 +1271,9 @@ fn update_codex_account_app_speed_blocking(account_id: String, speed: CodexAppSp
         || default_bind_account_id.as_deref() == Some(account_id.as_str())
         || default_bind_matches_provider_gateway
     {
+        if !crate::modules::codex_config_format::client_initializes_config(&codex_account::get_codex_home()) {
         codex_speed::write_official_app_speed(account_speed.clone())?;
+    }
         let _ = crate::modules::codex_instance::update_default_app_speed(account_speed.clone());
         if default_bind_matches_provider_gateway {
             if let Ok(default_dir) = crate::modules::codex_instance::get_default_codex_home() {
@@ -1345,6 +1348,34 @@ pub async fn force_refresh_codex_tokens(account_id: String) -> Result<CodexAccou
     codex_account::force_refresh_managed_account(&account_id, "用户手动强制刷新 Token").await
 }
 
+fn acquire_codex_switch_lease(
+    home: &Path,
+    automatic: bool,
+) -> Result<codex_account::CodexProfileMutationLease, String> {
+    const REASON: &str = "oauth-account-switch";
+    if !automatic {
+        return codex_account::try_acquire_profile_mutation_lease(home, REASON);
+    }
+    // Re-evaluate quota and the current account after contention. Never queue a stale target.
+    match codex_account::try_profile_lease(home, REASON)? {
+        codex_account::ProfileLeaseAttempt::Acquired(lease) => Ok(lease),
+        codex_account::ProfileLeaseAttempt::Busy(_) => Err(CODEX_AUTO_SWITCH_PROFILE_BUSY.into()),
+    }
+}
+
+#[test]
+fn auto_switch_profile_contention_defers_only_automatic_switches() {
+    let home = tempfile::tempdir().unwrap();
+    let owner = acquire_codex_switch_lease(home.path(), false).unwrap();
+    let busy = acquire_codex_switch_lease(home.path(), true).err().unwrap();
+    assert_eq!(busy, CODEX_AUTO_SWITCH_PROFILE_BUSY);
+    assert!(is_deferred_auto_switch(&busy));
+    let manual = acquire_codex_switch_lease(home.path(), false).err().unwrap();
+    assert!(!is_deferred_auto_switch(&manual));
+    drop(owner);
+    let _retry = acquire_codex_switch_lease(home.path(), true).unwrap();
+}
+
 /// Credential preparation must finish before the current runtime or routing is changed.
 async fn switch_codex_account_internal(
     app: AppHandle,
@@ -1357,7 +1388,7 @@ async fn switch_codex_account_internal(
     automatic: Option<active_switch::Plan>,
 ) -> Result<CodexAccount, String> {
     let codex_home = codex_account::get_codex_home();
-    let _profile_lease = codex_account::try_acquire_profile_mutation_lease(&codex_home, "oauth-account-switch")?;
+    let _profile_lease = acquire_codex_switch_lease(&codex_home, automatic.is_some())?;
     #[cfg(target_os = "macos")]
     let cli_refresh = crate::modules::codex_cli_daemon::SwitchRefresh::begin(&codex_home);
     if let Some(plan) = automatic.as_ref() {
@@ -1517,9 +1548,8 @@ async fn switch_codex_account_internal(
         let step_account_id = step_account_id.clone();
         async move {
             use crate::modules::codex_app_injection::DesktopStop;
-            let recover_active = automatic
-                .as_ref()
-                .is_some_and(|plan| plan.countdown_complete);
+            let recovery_since = automatic.as_ref().and_then(|plan| plan.recovery_since);
+            let recover_active = recovery_since.is_some();
             let retry = active_switch::take_retry(&step_account_id);
             let mut resume_selection = if desktop && !recover_active {
                 crate::modules::codex_app_injection::capture_before_desktop_stop(
@@ -1556,11 +1586,11 @@ async fn switch_codex_account_internal(
                 }
             }
             if let Some(plan) = automatic.as_ref() {
-                if recover_active {
+                if let Some(since) = recovery_since {
                     if !desktop || !launch_after_switch || !active_switch::enabled() {
                         return Err(CODEX_AUTO_SWITCH_SELECTION_CHANGED.to_string());
                     }
-                    let recovery = active_switch::snapshot()
+                    let recovery = active_switch::snapshot(since)
                         .await
                         .ok_or_else(|| CODEX_AUTO_SWITCH_WAITING_FOR_IDLE.to_string())?;
                     if recovery.settings.uses_all_running() {
@@ -1644,6 +1674,11 @@ async fn switch_codex_account_internal(
                 other => other,
             };
             ensure_codex_switch_not_cancelled(&step_account_id)?;
+            if desktop && automatic.is_some()
+                && !crate::modules::codex_app_injection::desktop_composers_clear().await
+            {
+                return Err(CODEX_AUTO_SWITCH_WAITING_FOR_IDLE.to_string());
+            }
             let recovery = selected_desktop_thread_out
                 .as_mut()
                 .and_then(|s| s.active_recovery.as_mut());
@@ -1806,7 +1841,9 @@ async fn switch_codex_account_internal(
     }
     let account_speed = account.app_speed.clone();
     let speed_started = Instant::now();
-    codex_speed::write_official_app_speed(account_speed.clone())?;
+    if !crate::modules::codex_config_format::client_initializes_config(&codex_account::get_codex_home()) {
+        codex_speed::write_official_app_speed(account_speed.clone())?;
+    }
     logger::log_info(&format!(
         "[Codex Switch][Backend] write official app speed finished: account_id={}, elapsed_ms={}, total_ms={}",
         account_id,
@@ -2031,7 +2068,12 @@ fn require_current_auto_switch_selection(
 }
 
 fn is_deferred_auto_switch(error: &str) -> bool {
-    matches!(error, CODEX_AUTO_SWITCH_WAITING_FOR_IDLE | CODEX_AUTO_SWITCH_SELECTION_CHANGED)
+    matches!(
+        error,
+        CODEX_AUTO_SWITCH_WAITING_FOR_IDLE
+            | CODEX_AUTO_SWITCH_SELECTION_CHANGED
+            | CODEX_AUTO_SWITCH_PROFILE_BUSY
+    )
 }
 
 async fn default_runtime_auto_switch_block_reason() -> Option<&'static str> {
@@ -2044,6 +2086,7 @@ async fn default_runtime_auto_switch_block_reason() -> Option<&'static str> {
         Ok(Ok(crate::models::InstanceLaunchMode::App)) => match default_desktop_activity().await {
             DesktopActivity::Idle => None,
             DesktopActivity::Busy => Some("desktop_busy"),
+            DesktopActivity::Draft => Some("desktop_draft"),
             DesktopActivity::Unknown(reason) => Some(reason),
         },
         Ok(Ok(crate::models::InstanceLaunchMode::Cli)) => {
@@ -2107,8 +2150,13 @@ async fn run_codex_post_refresh_check_once(app: &AppHandle) {
                 log_codex_auto_switch_deferred(&selection.target_id, reason);
                 schedule_codex_auto_switch_recheck(app);
             }
-            Ok(countdown_complete) => {
+            Ok(recovery_since) => {
                 let target_id = selection.target_id.clone();
+                let source = selection.current_id.clone();
+                let target = target_id.clone();
+                let observation = tauri::async_runtime::spawn_blocking(move || {
+                    crate::modules::codex_app_injection::capture_quota_switch(&source, &target)
+                }).await.ok().flatten();
                 // Keep the large switch state machine out of the post-refresh Future.
                 match Box::pin(switch_codex_account_with_path_recovery(
                     app.clone(),
@@ -2121,12 +2169,15 @@ async fn run_codex_post_refresh_check_once(app: &AppHandle) {
                     None,
                     Some(active_switch::Plan {
                         selection,
-                        countdown_complete,
+                        recovery_since,
                     }),
                 ))
                 .await
                 {
                     Ok(switched_account) => {
+                        if let Some(observation) = observation {
+                            crate::modules::codex_app_injection::finish_quota_switch(observation, &switched_account.id);
+                        }
                         active_switch::clear();
                         clear_codex_auto_switch_defer_log();
                         logger::log_info(&format!(
@@ -2322,15 +2373,19 @@ pub(crate) async fn reactivate_imported_current_if_needed(imported: &[CodexAccou
 }
 
 pub(crate) fn schedule_imported_codex_quota_refresh(app: &AppHandle, accounts: &[CodexAccount]) {
-    if accounts.is_empty() {
-        return;
-    }
     let mut seen = std::collections::HashSet::new();
-    let account_ids = accounts
+    let account_ids: Vec<_> = accounts
         .iter()
-        .filter(|account| !account.is_api_key_auth() && seen.insert(&account.id))
+        .filter(|account| {
+            !account.is_api_key_auth()
+                && !codex_account::is_pending_oauth_account(account)
+                && seen.insert(&account.id)
+        })
         .map(|account| account.id.clone())
         .collect();
+    if account_ids.is_empty() {
+        return;
+    }
     let app = app.clone();
     tauri::async_runtime::spawn(async move {
         refresh_imported_codex_accounts(&app, account_ids).await;
@@ -2655,12 +2710,11 @@ async fn save_codex_oauth_tokens(
     };
 
     // Only a newly authorized credential generation may receive its quota result.
-    if reauth_target.is_none() {
-        crate::modules::login_quota_refresh::schedule(
-            crate::modules::login_quota_refresh::Login::Codex(account.token_generation),
-            &account.id, false,
-        );
-    }
+    crate::modules::login_quota_refresh::schedule(
+        crate::modules::login_quota_refresh::Login::Codex(account.token_generation),
+        &account.id,
+        false,
+    );
 
     let loaded =
         codex_account::load_account(&account.id).ok_or_else(|| "账号保存后无法读取".to_string())?;
@@ -2871,6 +2925,7 @@ pub fn add_codex_account_with_api_key(
     api_model_context_windows: Option<std::collections::HashMap<String, i64>>,
     api_auth_scheme: Option<String>,
     api_responses_tools: Option<String>,
+    api_model_audio_support: Option<std::collections::HashMap<String, bool>>,
 ) -> Result<CodexAccount, String> {
     let account = codex_account::upsert_api_key_account(
         api_key,
@@ -2889,6 +2944,7 @@ pub fn add_codex_account_with_api_key(
         api_model_context_windows,
         api_auth_scheme.clone(),
         api_responses_tools.clone(),
+        api_model_audio_support,
     )?;
     codex_account::load_account(&account.id).ok_or_else(|| "账号保存后无法读取".to_string())
 }
@@ -3031,6 +3087,7 @@ pub async fn update_codex_api_key_credentials(
     api_model_context_windows: Option<std::collections::HashMap<String, i64>>,
     api_auth_scheme: Option<String>,
     api_responses_tools: Option<String>,
+    api_model_audio_support: Option<std::collections::HashMap<String, bool>>,
 ) -> Result<CodexAccount, String> {
     tauri::async_runtime::spawn_blocking(move || codex_account::update_api_key_credentials(
         &account_id,
@@ -3050,6 +3107,7 @@ pub async fn update_codex_api_key_credentials(
         api_model_context_windows,
         api_auth_scheme.clone(),
         api_responses_tools.clone(),
+        api_model_audio_support,
     ))
     .await.map_err(|error| format!("更新 API Key 任务失败: {}", error))?
 }
@@ -3070,6 +3128,7 @@ pub async fn sync_codex_api_key_provider_accounts(
     api_model_context_windows: Option<std::collections::HashMap<String, i64>>,
     api_auth_scheme: Option<String>,
     api_responses_tools: Option<String>,
+    api_model_audio_support: Option<std::collections::HashMap<String, bool>>,
 ) -> Result<usize, String> {
     tauri::async_runtime::spawn_blocking(move || {
         codex_account::sync_api_key_provider_accounts(
@@ -3087,6 +3146,7 @@ pub async fn sync_codex_api_key_provider_accounts(
             api_model_context_windows,
             api_auth_scheme.clone(),
             api_responses_tools.clone(),
+            api_model_audio_support,
         )
     })
     .await
@@ -3107,6 +3167,18 @@ pub async fn update_codex_account_tags(
     tags: Vec<String>,
 ) -> Result<CodexAccount, String> {
     codex_account::update_account_tags(&account_id, tags)
+}
+
+#[tauri::command]
+pub async fn update_codex_account_pinned(
+    account_id: String,
+    pinned: bool,
+) -> Result<CodexAccount, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        codex_account::update_account_pinned(&account_id, pinned)
+    })
+    .await
+    .map_err(|error| error.to_string())?
 }
 
 #[tauri::command]
@@ -3374,6 +3446,7 @@ pub async fn codex_wakeup_test(
             model_reasoning_effort,
         },
         codex_wakeup::TaskRunContext {
+            session_task: None,
             stagger_claim_id: None,
             trigger_type: "test".to_string(),
             task_id: None,

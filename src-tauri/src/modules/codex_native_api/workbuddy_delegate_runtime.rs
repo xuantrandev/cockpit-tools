@@ -29,6 +29,11 @@ use super::{
     workbuddy_delegate_protocol::{self as protocol, ToolCatalog},
 };
 
+#[path = "acp_admission.rs"]
+mod admission;
+use admission::Capacity;
+pub(super) use admission::Admission;
+pub(super) use pool::TurnGuard;
 #[path = "acp_pool_recovery.rs"]
 mod pool;
 #[path = "acp_native_handoff.rs"]
@@ -41,7 +46,6 @@ mod native_tools;
 mod catalog_selection;
 
 const LAUNCHER: &str = include_str!("workbuddy_delegate_launcher.cjs");
-const MAX_ACTORS: usize = 8;
 const MAX_INDEX_ENTRIES: usize = 4096;
 const MAX_PENDING: usize = 8;
 const MAX_FRAME: usize = 1024 * 1024;
@@ -50,7 +54,8 @@ const START_TIMEOUT: Duration = Duration::from_secs(45);
 const COMPACT_TIMEOUT: Duration = Duration::from_secs(10 * 60);
 const TURN_QUEUE_TIMEOUT: Duration = Duration::from_secs(120);
 pub(super) const TOOL_IDLE: Duration = Duration::from_secs(30 * 60);
-const READY_IDLE: Duration = Duration::from_secs(15 * 60);
+const ANTIGRAVITY_READY_IDLE: Duration = Duration::from_secs(60 * 60);
+const WORKBUDDY_READY_IDLE: Duration = Duration::from_secs(15 * 60);
 const PROCESS_GROUP_GRACE: Duration = Duration::from_millis(300);
 static METADATA_SLOTS: Semaphore = Semaphore::const_new(2);
 
@@ -140,6 +145,7 @@ pub(super) fn legacy_workbuddy_scope(saved: &str, current: &str) -> bool {
 #[derive(Default)]
 pub(super) struct Registry {
     index: Mutex<Index>,
+    capacity_changed: Notify,
     antigravity_sessions: PathBuf,
     workbuddy_sessions: PathBuf,
     #[cfg(test)]
@@ -148,6 +154,7 @@ pub(super) struct Registry {
 
 #[derive(Default)]
 struct Index {
+    capacity: Capacity,
     pool_turns: HashMap<(String, String), Weak<pool::TurnGate>>,
     entries: HashMap<String, Arc<Entry>>,
     threads: HashMap<(String, String), String>,
@@ -311,17 +318,17 @@ impl Core {
         self.activity_kind = kind;
     }
 
-    fn expired_at(&self, now: Instant) -> bool {
-        let idle = now.saturating_duration_since(self.last_activity);
-        if self.pending.values().any(|call| call.delivered.is_none()) {
-            idle >= TOOL_IDLE
+    fn expired_at(&self, now: Instant, antigravity: bool) -> bool {
+        let timeout = if self.pending.values().any(|call| call.delivered.is_none()) {
+            TOOL_IDLE
         } else if self.compacting {
-            idle >= COMPACT_TIMEOUT
+            COMPACT_TIMEOUT
         } else if self.ready {
-            idle >= READY_IDLE
+            if antigravity { ANTIGRAVITY_READY_IDLE } else { WORKBUDDY_READY_IDLE }
         } else {
-            idle >= self.turn_idle_timeout
-        }
+            self.turn_idle_timeout
+        };
+        now.saturating_duration_since(self.last_activity) >= timeout
     }
 }
 
@@ -493,6 +500,7 @@ impl Registry {
             antigravity_sessions,
             workbuddy_sessions,
             index: Mutex::new(Index::default()),
+            capacity_changed: Notify::new(),
             #[cfg(test)]
             antigravity_fixture: false,
         }
@@ -550,21 +558,25 @@ impl Registry {
         self: &Arc<Self>, owner: Owner, config: LaunchConfig, body: &Value,
         stop: StopSignal, compact: bool, progress: Option<&Progress>,
     ) -> Result<Value, ServiceError> {
-        self.respond_for_delivery(owner, config, body, stop, compact, progress, &mut |_| {})
+        let turn = self.start_pool_turn(&owner, config.local.is_some(), stop.clone()).await?;
+        let mut admission = Admission::new(self.clone(), owner.clone(), config.antigravity_source.is_some());
+        admission.acquire(&config.account_id, false, stop.clone()).await?;
+        let retry_token = Box::pin(std::future::ready(Ok(config.access_token.clone())));
+        self.respond_for_delivery(owner, turn, config, body, stop, compact, progress, retry_token, &mut |_| {})
             .await.map(|(document, _)| document)
     }
 
     pub(super) async fn respond_for_delivery(
-        self: &Arc<Self>, owner: Owner, config: LaunchConfig, body: &Value,
+        self: &Arc<Self>, owner: Owner, mut turn: pool::TurnGuard, mut config: LaunchConfig, body: &Value,
         stop: StopSignal, compact: bool, progress: Option<&Progress>,
+        retry_token: futures_util::future::BoxFuture<'_, Result<String, ServiceError>>,
         capture: &mut (dyn FnMut(Value) + Send),
     ) -> Result<(Value, pool::TurnGuard), ServiceError> {
-        let mut turn = self.start_pool_turn(&owner, config.local.is_some(), stop.clone()).await?;
         if let Some(document) = turn.duplicate(&config, body, compact) {
             return Ok((document, turn));
         }
         let mut interrupted = InterruptedUsage { actor: None, capture };
-        let document = self.continue_turn(owner, &config, body, stop, compact, progress, &mut interrupted.actor).await?;
+        let document = self.continue_turn(owner, &mut config, body, stop, compact, progress, retry_token, &mut interrupted.actor).await?;
         // The terminal usage lease is only needed while continue_turn can still
         // fail after next_document has built the public document. The document
         // now owns the usage for normal delivery, so release the lease before
@@ -821,6 +833,9 @@ impl Registry {
             }
             checkpoint
         };
+        // Inspect the original checkpoint before handoff/rebuild can filter it.
+        let new_conversation = previous_entry.is_none() && checkpoint.is_none()
+            && saved.is_none() && transfer_data.is_none() && !rebuild;
         let (cursors, mut resume_target) = pool::cursors(checkpoint.as_ref().filter(|_| !replacing), config, transfer_data.as_ref());
         let mut workspace_owner = checkpoint.as_ref().filter(|_| !transfer && !replacing)
             .and_then(|s| s.workspace_owner.clone());
@@ -901,26 +916,8 @@ impl Registry {
                 })) {
                     return Err(expired());
                 }
-                let active: Vec<_> = index
-                    .entries
-                    .values()
-                    .filter(|entry| !*entry.cancel.borrow())
-                    .collect();
-                if active.len() >= MAX_ACTORS {
-                    // A warm, fully acknowledged session can be loaded from
-                    // its checkpoint. Never evict an active prompt or RPC.
-                    let idle = active.iter().filter_map(|entry| {
-                        let gate = entry.gate.try_lock().ok()?;
-                        let actor = entry.actor.get()?.as_ref().ok()?;
-                        let core = actor.core.try_lock().ok()?;
-                        (core.ready && core.delivered.contains(core.latest_response.as_ref()?))
-                            .then_some((core.last_activity, entry, gate))
-                    }).min_by_key(|(last, _, _)| *last);
-                    let Some((_, idle, _gate)) = idle else {
-                        return Err(error(429, "workbuddy_actor_limit", "All ACP sessions have active requests"));
-                    };
-                    idle.cancel.send_replace(true);
-                }
+                // Admission reserves one resident slot for this owner before any
+                // actor is launched; retries and verified rebuilds reuse it.
                 if index.entries.len() >= MAX_INDEX_ENTRIES {
                     return Err(error(429, "workbuddy_actor_limit", "WorkBuddy conversation capacity reached; close or expire an existing conversation"));
                 }
@@ -983,6 +980,18 @@ impl Registry {
             .clone();
         let actor = match actor {
             Ok(actor) => actor,
+            Err(failure) if failure.code == catalog_selection::FETCH_FAILED
+                && failure.upstream_not_sent && new_conversation => {
+                // A failed first launch has no response, message, or tool IDs.
+                // Keeping it would turn the next attempt's earlier user messages
+                // into historical context and leave dead entries in the index.
+                let mut index = self.index.lock().unwrap_or_else(|e| e.into_inner());
+                if owner_entry(&index, &owner).is_some_and(|current| current.id == entry.id) {
+                    index.threads.remove(&(owner.caller_id.clone(), owner.thread_id.clone()));
+                    index.entries.remove(&entry.id);
+                }
+                return Err(failure);
+            }
             Err(mut failure) if bridge && !compact && pool::rejected(&failure) => {
                 self.reject_attempt(&entry, saved).await?;
                 if config.shared_pool { failure.code = "acp_pool_member_rejected"; }
@@ -1143,6 +1152,7 @@ impl Registry {
             index.stopped = true;
             index.entries.values().cloned().collect()
         };
+        self.capacity_changed.notify_waiters();
         for entry in &entries {
             let _ = entry.cancel.send_replace(true);
         }
@@ -1210,6 +1220,10 @@ impl DeliveryGuard {
             }
         }
         self.committed = true;
+        drop(core);
+        if let Some(registry) = self.actor.registry.upgrade() {
+            registry.delivery_completed();
+        }
         Ok(())
     }
 }
@@ -1505,6 +1519,8 @@ impl Actor {
             )
         })?;
         let pid = child.id();
+        #[cfg(all(windows, test))]
+        let fixture_child = registry.upgrade().is_some_and(|reg| reg.antigravity_fixture);
         let mut stdin = child.stdin.take().ok_or_else(expired)?;
         let stdout = child.stdout.take().ok_or_else(expired)?;
         // WorkBuddy receives its token over stdin. Antigravity owns a short-lived OAuth profile.
@@ -1671,8 +1687,7 @@ impl Actor {
                     Some(pipe) = pipe_closed.recv() => break Some(pipe),
                     _ = observe_owned_leader_exit(&mut child, pid) => break Some("child_exit"),
                     _ = interval.tick() => {
-                        let core = monitor_actor.core.lock().unwrap_or_else(|e| e.into_inner());
-                        if core.expired_at(Instant::now()) { break Some("idle"); }
+                        if monitor_actor.idle_expired(Instant::now()) { break Some("idle"); }
                     }
                 }
             };
@@ -1696,7 +1711,14 @@ impl Actor {
             let _ = monitor_actor.outgoing.try_send(
                 json!({"jsonrpc":"2.0","method":"session/cancel","params":{"sessionId":session}}),
             );
-            terminate_owned_child(&mut child, pid).await;
+            // The node fixture has no descendants. Use its owned handle even
+            // if it already exited; never look up a recycled Windows PID.
+            #[cfg(all(windows, test))]
+            let pid = if fixture_child {
+                let _ = child.start_kill();
+                None
+            } else { pid };
+            let exited = terminate_owned_child(&mut child, pid).await;
             writer.abort();
             reader.abort();
             let _ = writer.await;
@@ -1724,11 +1746,14 @@ impl Actor {
             }
             monitor_actor
                 .cleaned
-                .store(true, std::sync::atomic::Ordering::Release);
+                .store(exited, std::sync::atomic::Ordering::Release);
             if let Some(entry) = monitor_actor.entry.upgrade() {
                 pool::detach(&entry);
             }
             monitor_actor.cleanup.notify_waiters();
+            if let Some(registry) = monitor_actor.registry.upgrade() {
+                registry.capacity_changed.notify_waiters();
+            }
         });
         if let Some(p) = progress { p.phase(Phase::Connecting); }
         let init = actor.rpc("initialize", json!({"protocolVersion":1,"clientCapabilities":capabilities,"clientInfo":{"name":"cockpit-codex-native-delegate","version":"1"}})).await?;
@@ -1845,7 +1870,7 @@ impl Actor {
             "models":new["models"], "configOptions":new["configOptions"],
             "promptCapabilities":init["agentCapabilities"]["promptCapabilities"]
         }));
-        actor.configure_selection(&config.model, &config.effort).await?;
+        actor.configure_initial_selection(&config.model, &config.effort).await?;
         if let Some(entry) = actor.entry.upgrade().filter(|_| !antigravity) {
             actor.register_delegates(entry.catalog.delegate_definitions()).await?;
         }
@@ -2068,7 +2093,7 @@ impl Actor {
                             entry.catalog.route_call(&request, &call_id, &core.discovered, mcp)
                         ) {
                             Ok(item) => item,
-                            Err(error) if matches!(error.code, "workbuddy_delegate_invalid" | "workbuddy_delegate_limit") => {
+                            Err(error) if matches!(error.code, "workbuddy_delegate_invalid" | protocol::LIMIT_CODE) => {
                                 self.outgoing.try_send(json!({
                                     "jsonrpc":"2.0","id":rpc_id,
                                     "result":{"status":"error","error":{"message":error.message}}
@@ -2331,6 +2356,9 @@ impl Actor {
             core.activity("compaction_complete");
         }
         self.save_checkpoint(false, None).await?;
+        // Compact replies bypass DeliveryGuard. The durable checkpoint, not
+        // an acknowledgement that will never arrive, makes this actor idle.
+        self.core.lock().unwrap_or_else(|e| e.into_inner()).delivered.insert(response_id.clone());
         Ok(json!({
             "id":response_id,"object":"response.compaction","model":body["model"],"status":"completed",
             "created_at":chrono::Utc::now().timestamp(),"output":[item],"usage":actual_usage(&result),
@@ -3043,7 +3071,8 @@ impl Actor {
         if self.cleaned.load(std::sync::atomic::Ordering::Acquire) {
             return true;
         }
-        tokio::time::timeout(Duration::from_secs(5), notified).await.is_ok()
+        let _ = tokio::time::timeout(Duration::from_secs(5), notified).await;
+        self.cleaned.load(std::sync::atomic::Ordering::Acquire)
     }
 }
 
@@ -3372,6 +3401,15 @@ struct PreparedProcess {
     mcp: Option<(std::net::TcpListener, String)>,
 }
 
+// The embedded ACP fixture exceeds Windows' command-line length limit.
+// Keep the program in the owned fixture profile, outside the test workspace.
+#[cfg(test)]
+fn fixture_script(root: &Path) -> Result<PathBuf, ServiceError> {
+    let script = root.join("acp-fixture.cjs");
+    std::fs::write(&script, include_str!("antigravity_acp_fixture.cjs")).map_err(|_| expired())?;
+    Ok(script)
+}
+
 #[cfg(test)]
 fn fixture_node() -> Result<PathBuf, ServiceError> {
     let executable = if cfg!(windows) { "node.exe" } else { "node" };
@@ -3456,7 +3494,7 @@ fn prepare_antigravity_process(
     let permissions = "--sandbox";
     #[cfg(test)]
     if fixture {
-        command.args(["-e", include_str!("antigravity_acp_fixture.cjs"), "--", permissions]);
+        command.arg(fixture_script(&root)?).arg(permissions);
     }
     if !fixture {
         command.args(["acp", "--process-per-session", permissions, "--disable-telemetry", "--gemini-dir"])
@@ -3550,7 +3588,7 @@ fn prepare_workbuddy_process(
     let mut command = Command::new(executable);
     #[cfg(test)]
     if fixture {
-        command.args(["-e", include_str!("antigravity_acp_fixture.cjs")]);
+        command.arg(fixture_script(&root)?);
     } else {
         command.arg(&launcher);
     }
@@ -3740,7 +3778,7 @@ async fn observe_owned_leader_exit(child: &mut tokio::process::Child, _pid: Opti
     let _ = child.wait().await;
 }
 
-async fn terminate_owned_child(child: &mut tokio::process::Child, pid: Option<u32>) {
+async fn terminate_owned_child(child: &mut tokio::process::Child, pid: Option<u32>) -> bool {
     #[cfg(unix)]
     if let Some(pid) = pid.filter(|pid| *pid > 1 && child.id() == Some(*pid)) {
         let pid = pid as libc::pid_t;
@@ -3780,13 +3818,12 @@ async fn terminate_owned_child(child: &mut tokio::process::Child, pid: Option<u3
             let _ = tokio::time::timeout(Duration::from_secs(2), kill.status()).await;
         }
     }
-    if tokio::time::timeout(Duration::from_secs(2), child.wait())
-        .await
-        .is_err()
-    {
-        let _ = child.start_kill();
-        let _ = tokio::time::timeout(Duration::from_secs(2), child.wait()).await;
+    let grace = Duration::from_secs(2);
+    if matches!(tokio::time::timeout(grace, child.wait()).await, Ok(Ok(_))) {
+        return true;
     }
+    let _ = child.start_kill();
+    matches!(tokio::time::timeout(grace, child.wait()).await, Ok(Ok(_)))
 }
 
 fn cleanup_profile(profile: TempDir) {
