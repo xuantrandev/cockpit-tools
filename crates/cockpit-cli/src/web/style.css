@@ -96,3 +96,7 @@ footer span { letter-spacing: 0; font-size: 11px; }
 .service-config { display: flex; align-items: end; gap: 12px; flex-wrap: wrap; margin: 16px 0; }
 .service-config label { flex: 1 1 150px; }
 .service-config select { display: block; }
+
+button.danger { color: #ffb4b4; border-color: #75454e; }
+#bin-panel { margin-top: 24px; border-top: 1px solid #2c3240; padding-top: 16px; }
+#bin-panel summary { cursor: pointer; font-size: 14px; }

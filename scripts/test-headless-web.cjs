@@ -190,6 +190,22 @@ printf '%s\\n' '{"status":"restarted","pid":42}'
   assert.notEqual(await activeAccount(), firstAccount);
   assert.equal(await evaluate('document.querySelectorAll(".active-account:not([hidden])").length'), 1);
   assert.equal(JSON.parse(fs.readFileSync(path.join(scratch, 'codex', 'auth.json'), 'utf8')).OPENAI_API_KEY, 'sk-browser-second-fake-key');
+  acceptConfirmation = false;
+  await click('[data-action="bin"]');
+  await ready();
+  assert.equal(await evaluate('document.querySelectorAll(".account").length'), 2);
+  acceptConfirmation = true;
+  await click('[data-action="bin"]');
+  await ready();
+  assert.equal(await evaluate('document.querySelectorAll(".account").length'), 1);
+  assert.match(await evaluate('document.querySelector("#status").textContent'), /moved to bin/);
+  await evaluate('document.querySelector("#bin-panel").open = true');
+  assert.equal(await evaluate('document.querySelectorAll("#bin-accounts button").length'), 1);
+  await click('#bin-accounts button');
+  await ready();
+  assert.equal(await evaluate('document.querySelectorAll(".account").length'), 2);
+  assert.equal(await evaluate('document.querySelectorAll("#bin-accounts button").length'), 0);
+  assert.equal(JSON.parse(fs.readFileSync(path.join(scratch, 'codex', 'auth.json'), 'utf8')).OPENAI_API_KEY, 'sk-browser-second-fake-key');
   assert.equal(fs.existsSync(restartLog), false);
   if (process.platform !== 'win32') {
     acceptConfirmation = false;
@@ -289,7 +305,7 @@ printf '%s\\n' '{"status":"restarted","pid":42}'
     assert.ok(proxyRequests.every(request => request.url.startsWith('/proxy/1422/') || request.url === '/favicon.ico'));
     console.log('Proxy checks passed: relative assets and authenticated GET/POST requests under /proxy/1422/.');
   }
-  console.log('Browser checks passed: authentication, imports, file upload, switching, search, platform tabs, mobile layout, service pool, start/stop, all-account refresh, disconnect.');
+  console.log('Browser checks passed: authentication, imports, file upload, switching, move to bin, restore, search, platform tabs, mobile layout, service pool, start/stop, all-account refresh, disconnect.');
 }
 
 main().catch(error => { console.error(error); process.exitCode = 1; }).finally(async () => {

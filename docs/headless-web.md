@@ -8,6 +8,7 @@ This initial web interface has a smaller feature set than the desktop app.
 | --- | --- | --- | --- |
 | List and search saved accounts | Yes | Yes | Yes |
 | Import Cockpit account JSON | Yes | Yes | Yes |
+| Move saved accounts to bin and restore them | Yes | Yes | Yes |
 | Refresh tokens/quota through the shared core | Yes | Yes | Yes |
 | Show available cached quota percentages | Yes | Yes | Yes |
 | Switch the server's default client profile | Yes | Yes, with Cursor installed | Desktop required |
@@ -107,6 +108,15 @@ directory when needed. Run the command in a shell on the server. It uses that
 instance's `CODEX_HOME` and adds loopback addresses to the shell's proxy bypass
 lists.
 
+Select **Move to bin** on a saved account and confirm to remove it from the saved
+list. Open **Bin** below the list to restore it. Bin entries keep a complete,
+encrypted account snapshot in the server's Cockpit data directory, separate from
+the desktop recycle bin. Restoring keeps the saved identity and rejects an
+account that already exists, preserving both copies. Moving an active account
+does not sign the server's client out or change its login files. Codex accounts
+are also removed from the headless API service pool; restoring an account does
+not add it back to the pool.
+
 ## API service and refreshing all accounts
 
 The **API Service** panel runs a gateway inside `cockpit-cli serve`; no desktop
@@ -188,6 +198,10 @@ The final results remain available until another batch or server restart.
 
 Management endpoints use the existing bearer token and origin checks:
 
+- `POST /api/accounts/{platform}/{account_id}/bin`: move a saved account to bin.
+- `GET /api/accounts/{platform}/bin`: list bin summaries without credentials.
+- `POST /api/accounts/{platform}/bin/{entry_id}/restore`: restore a bin entry.
+  Platforms are `codex`, `cursor`, and `copilot`.
 - `GET /api/api-service`: status and saved account eligibility/membership.
 - `GET /api/api-service/connection`: service Base URL and key.
 - `POST /api/api-service/start` and `/stop`: lifecycle controls.

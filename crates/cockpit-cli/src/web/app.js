@@ -30,6 +30,7 @@ function disconnect() {
   state.activeAccountId = null;
   showCodexCommand();
   $('#accounts').replaceChildren();
+  $('#bin-accounts').replaceChildren();
   $('#workspace').hidden = true;
   $('#disconnect').hidden = true;
   $('#login').hidden = false;
@@ -241,6 +242,48 @@ function render() {
         });
       });
     }
+    row.querySelector('[data-action="bin"]').addEventListener('click', () => {
+      if (state.busy || !window.confirm(`Move ${account.email} to the bin? You can restore it from Bin. The server's client login will stay in place.`)) return;
+      void run(async () => {
+        await api(`/${encodeURIComponent(account.id)}/bin`, '{}');
+        // Remove the card immediately even if a subsequent status reload fails.
+        state.accounts = state.accounts.filter(a => a.id !== account.id);
+        showCodexCommand();
+        render();
+        await load();
+        await loadService();
+        status('Account moved to bin. You can restore it from Bin.');
+      });
+    });
+    list.append(row);
+  }
+}
+
+async function loadBin() {
+  const data = await api('/bin');
+  const list = $('#bin-accounts');
+  list.replaceChildren();
+  if (!data.accounts.length) {
+    const empty = document.createElement('p');
+    empty.textContent = 'Bin is empty.';
+    list.append(empty);
+  }
+  for (const account of data.accounts) {
+    const row = document.createElement('div');
+    row.className = 'service-member';
+    const label = document.createElement('span');
+    label.textContent = `${account.email} · ${new Date(account.deleted_at * 1000).toLocaleString()}`;
+    const button = document.createElement('button');
+    button.type = 'button';
+    button.textContent = 'Restore';
+    button.disabled = state.busy;
+    button.addEventListener('click', () => void run(async () => {
+      await api(`/bin/${encodeURIComponent(account.id)}/restore`, '{}');
+      await load();
+      await loadService();
+      status('Account restored.');
+    }));
+    row.append(label, button);
     list.append(row);
   }
 }
@@ -253,6 +296,7 @@ async function load() {
   $('#warning').textContent = data.warning || '';
   $('#warning').hidden = !data.warning;
   render();
+  await loadBin();
 }
 
 $('#connect-form').addEventListener('submit', (event) => {
@@ -311,6 +355,7 @@ for (const button of document.querySelectorAll('[data-platform]')) {
     $('#import-file').value = '';
     for (const tab of document.querySelectorAll('[data-platform]')) tab.setAttribute('aria-pressed', String(tab === button));
     render();
+    $('#bin-accounts').replaceChildren();
     await load();
     status('');
   }));

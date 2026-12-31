@@ -1,10 +1,29 @@
+# Build the headless web UI only (Ubuntu/Linux)
 
-cd /home/ubuntu/cockpit-tools-headless
+The web UI is embedded in cockpit-cli. Node.js, npm, GTK, WebKit, and the
+Tauri desktop build are not required. Install Rust with Cargo first.
+
+Install system build dependencies once:
+
+```bash
 sudo apt-get update
 sudo apt-get install -y build-essential pkg-config libssl-dev
+```
+
+Build from this workspace:
+
+```bash
+cd /home/ubuntu/cockpit-tools
 source "$HOME/.cargo/env"
 cargo build --locked --release --package cockpit-cli
+```
 
-Then run:
+Run the headless web server:
 
+```bash
 ./target/release/cockpit-cli serve
+```
+
+Open http://127.0.0.1:1422 and enter the access token printed by the server.
+Use `serve --port 8080` to select another port. For remote access, forward
+the port through SSH or your code-server proxy.

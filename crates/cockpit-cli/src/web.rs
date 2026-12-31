@@ -2,7 +2,8 @@
 //! Tauri commands, arbitrary filesystem paths, or serialized credential-bearing accounts.
 use anyhow::{bail, Context};
 use cockpit_core::modules::{
-    codex_account, codex_instance, codex_quota, cursor_account, github_copilot_account,
+    account_recycle_bin, codex_account, codex_instance, codex_quota, cursor_account,
+    github_copilot_account,
     headless_api_service::ApiService,
 };
 use serde::Serialize;
@@ -436,10 +437,11 @@ async fn dispatch(
         };
     }
     let _guard = context.operations.lock().await;
-    dispatch_accounts(method, path, body).await
+    dispatch_accounts(context, method, path, body).await
 }
 
 async fn dispatch_accounts(
+    context: &WebContext,
     method: &Method,
     path: &str,
     body: &str,
@@ -454,6 +456,16 @@ async fn dispatch_accounts(
     }
     match (method, parts.len(), parts.get(4).copied()) {
         (&Method::Get, 4, _) => accounts(platform).map_err(|e| (500, e)),
+        (&Method::Get, 5, Some("bin")) => {
+            let entries = account_recycle_bin::list(parts[3]).map_err(|e| (500, e))?;
+            Ok(json!({ "accounts": entries }))
+        }
+        (&Method::Post, 7, Some("bin")) if parts[6] == "restore" => {
+            account_recycle_bin::restore(parts[3], parts[5])
+                .await
+                .map_err(|e| (400, e))?;
+            Ok(json!({ "ok": true }))
+        }
         (&Method::Post, 5, Some("restart-daemon")) if matches!(platform, Platform::Codex) => {
             restart_codex_daemon().await?;
             Ok(json!({ "ok": true }))
@@ -479,6 +491,14 @@ async fn dispatch_accounts(
                         .await
                         .map_err(|e| (400, e))?;
                     return Ok(json!({ "launch_command": command }));
+                }
+                "bin" => {
+                    account_recycle_bin::move_to_bin(parts[3], id).map_err(|e| (400, e))?;
+                    if matches!(platform, Platform::Codex) {
+                        context.service.remove(vec![id.to_owned()]).await.map_err(|_| (500,
+                            "Account moved to bin, but service pool cleanup failed. Reload service status and remove its pool entry.".into()))?;
+                    }
+                    Ok(())
                 }
                 "refresh" => match platform {
                     Platform::Codex => codex_quota::refresh_account_quota(id).await.map(|_| ()),

@@ -40,6 +40,13 @@ pub(crate) fn decode_account_snapshot<T: DeserializeOwned>(content: &str) -> Res
     decode(&account::get_data_dir()?, content)
 }
 
+pub(crate) fn serialize_account_snapshot(kind: &str, value: &Value) -> Result<String, String> {
+    let root = account::get_data_dir()?;
+    let key = read_or_create_key_at(&root.join(KEY_FILE))?;
+    let bytes = serde_json::to_vec(value).map_err(|error| error.to_string())?;
+    serialize_with_cipher(kind, &bytes, cipher(&key)?)
+}
+
 fn backup_path(path: &Path) -> PathBuf {
     let mut backup = path.as_os_str().to_owned();
     backup.push(".bak");

@@ -66,6 +66,7 @@
               <textarea id="codex-command" rows="4" aria-describedby="codex-launch-help" readonly spellcheck="false"></textarea>
             </div>
             <div id="accounts" aria-live="polite"></div>
+            <details id="bin-panel"><summary>Bin</summary><p>Accounts moved here keep their credentials encrypted. Restore them to return them to saved accounts.</p><div id="bin-accounts" aria-live="polite"></div></details>
           </section>
           <aside class="panel import-panel" aria-labelledby="import-title">
             <span class="eyebrow">BRING YOUR ACCOUNTS</span><h2 id="import-title">Import accounts</h2>
@@ -87,7 +88,7 @@
       <article class="account">
         <div class="account-top"><div class="identity"><h3></h3><p class="account-id"></p></div><span class="plan badge"></span></div>
         <div class="tags"></div><div class="quotas"></div>
-        <div class="account-bottom"><small class="updated"></small><div class="actions"><button data-action="refresh">Refresh quota</button><button data-action="switch">Switch to this account</button><button data-action="cli-command" aria-controls="codex-launch" hidden>CLI command</button><span class="badge active-account" hidden>Active</span></div></div>
+        <div class="account-bottom"><small class="updated"></small><div class="actions"><button data-action="refresh">Refresh quota</button><button data-action="switch">Switch to this account</button><button class="danger" data-action="bin">Move to bin</button><button data-action="cli-command" aria-controls="codex-launch" hidden>CLI command</button><span class="badge active-account" hidden>Active</span></div></div>
       </article>
     </template>
   </body>

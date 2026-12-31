@@ -1433,3 +1433,73 @@ fn stopping_gateway_cancels_translated_stream_without_success_marker() {
     release.send(()).unwrap();
     worker.join().unwrap();
 }
+
+#[test]
+fn moves_accounts_to_an_encrypted_bin_and_restores_them_without_overwriting_live_accounts() {
+    let server = TestServer::start();
+    for (platform, account, secret) in [
+        ("codex", json!({"auth_mode":"apikey", "OPENAI_API_KEY":"sk-bin-test-secret"}), "sk-bin-test-secret"),
+        ("cursor", json!({"id":"cursor-bin-test", "email":"bin@cursor.test", "access_token":"cursor-bin-secret", "created_at":1,"last_used":1}), "cursor-bin-secret"),
+        ("copilot", json!({"id":"copilot bin test", "github_login":"bin-user", "github_id":123,"github_access_token":"gho_bin_secret", "copilot_token":"copilot-bin-secret", "created_at":1,"last_used":1}), "gho_bin_secret"),
+    ] {
+        let base = format!("/api/accounts/{platform}");
+        let (status, result) = server.api("POST", &format!("{base}/import"), &account.to_string());
+        assert_eq!(status, 200, "{platform}: {result}");
+        let (_, before) = server.api("GET", &base, "");
+        let account_id = before["accounts"][0]["id"].as_str().unwrap();
+        let endpoint = format!("{base}/{}/bin", urlencoding::encode(account_id));
+        if platform == "codex" {
+            assert_eq!(server.api("POST", "/api/api-service/accounts/add", &json!({"account_ids":[account_id]}).to_string()).0, 200);
+            let (_, service) = server.api("GET", "/api/api-service", "");
+            assert_eq!(service["member_count"], 1);
+        }
+        assert_eq!(server.request("POST", &endpoint, &[], "{}").0, 401);
+        assert_eq!(server.api("GET", &endpoint, "").0, 405);
+        let (status, result) = server.api("POST", &endpoint, "{}");
+        assert_eq!(status, 200, "{platform}: {result}");
+        if platform == "codex" {
+            let (_, service) = server.api("GET", "/api/api-service", "");
+            assert_eq!(service["member_count"], 0);
+        }
+        let (_, after) = server.api("GET", &base, "");
+        assert_eq!(after["accounts"].as_array().unwrap().len(), 0);
+        let (_, bin) = server.api("GET", &format!("{base}/bin"), "");
+        assert_eq!(bin["accounts"].as_array().unwrap().len(), 1);
+        assert!(!bin.to_string().contains(secret));
+        let entry_id = bin["accounts"][0]["id"].as_str().unwrap();
+        let kind = if platform == "copilot" { "github_copilot" } else { platform };
+        let snapshot = server._profile.path().join(format!("headless_{kind}_account_recycle_bin/{entry_id}.json"));
+        let stored = std::fs::read_to_string(&snapshot).unwrap();
+        assert!(stored.contains("ciphertext"));
+        assert!(!stored.contains(secret));
+        assert_eq!(server.api("POST", &endpoint, "{}").0, 404);
+        let restore = format!("{base}/bin/{entry_id}/restore");
+        let (status, result) = server.api("POST", &restore, "{}");
+        assert_eq!(status, 200, "{platform}: {result}");
+        let (_, restored) = server.api("GET", &base, "");
+        assert_eq!(restored["accounts"][0]["id"], account_id);
+        assert!(!snapshot.exists());
+        assert_eq!(server.api("POST", &endpoint, "{}").0, 200);
+        let (_, bin) = server.api("GET", &format!("{base}/bin"), "");
+        let entry_id = bin["accounts"][0]["id"].as_str().unwrap();
+        assert_eq!(server.api("POST", &format!("{base}/import"), &account.to_string()).0, 200);
+        assert_eq!(server.api("POST", &format!("{base}/bin/{entry_id}/restore"), "{}").0, 400);
+        let (_, kept) = server.api("GET", &format!("{base}/bin"), "");
+        assert_eq!(kept["accounts"].as_array().unwrap().len(), 1);
+    }
+}
+
+#[test]
+fn bin_write_failure_keeps_the_saved_account() {
+    let server = TestServer::start();
+    assert_eq!(server.api("POST", "/api/accounts/codex/import", &json!({
+        "auth_mode":"apikey", "OPENAI_API_KEY":"sk-bin-write-failure"
+    }).to_string()).0, 200);
+    let (_, before) = server.api("GET", "/api/accounts/codex", "");
+    let id = before["accounts"][0]["id"].as_str().unwrap();
+    let bin = server._profile.path().join("headless_codex_account_recycle_bin");
+    std::fs::write(&bin, "block directory creation").unwrap();
+    assert_eq!(server.api("POST", &format!("/api/accounts/codex/{id}/bin"), "{}").0, 400);
+    let (_, after) = server.api("GET", "/api/accounts/codex", "");
+    assert_eq!(after["accounts"][0]["id"], id);
+}
